@@ -19,11 +19,30 @@ export const REPO_CARDS = [
   },
 ] as const;
 
-const SUPPORT_CACHE_KEY = "moondock.support.configCache.v1";
+const SUPPORT_CACHE_KEY = "moondock.support.configCache.v2";
 const TRACKED_ISSUES_KEY = "moondock.support.trackedIssues.v1";
 const SEEN_UPDATES_KEY = "moondock.support.seenIssueUpdates.v1";
 const CUSTOM_CLIENT_ID_KEY = "moondock.support.githubClientId.v1";
+const SPONSOR_AUTO_EXPAND_KEY = "moondock.support.sponsorAutoExpand.v1";
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+
+export function loadSponsorAutoExpand(): boolean {
+  try {
+    const raw = localStorage.getItem(SPONSOR_AUTO_EXPAND_KEY);
+    if (raw === "false") return false;
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
+export function saveSponsorAutoExpand(enabled: boolean): void {
+  try {
+    localStorage.setItem(SPONSOR_AUTO_EXPAND_KEY, enabled ? "true" : "false");
+  } catch {
+    // ignore
+  }
+}
 
 export interface SupportQrChannel {
   id: string;
@@ -131,7 +150,7 @@ export const FALLBACK_SUPPORT_CONFIG: SupportConfig = {
         "https://raw.githubusercontent.com/shuoshuo1234/moondock/main/support/qr-wechat.png",
       qr_payload:
         "wxp://f2f03yoH0JE6UHtV0yGhoQgYCyZ3x9GlrO1-qFKmVK8k1h_5tXtxXVLXkGZX4yPTjc9F",
-      note: "觉得顺手就请我喝杯冰美式 ☕ 备注昵称会写进鸣谢",
+      note: "随缘投喂，备注一下会显示在鸣谢名单哦！",
       link_url: "",
     },
     {
@@ -140,7 +159,7 @@ export const FALLBACK_SUPPORT_CONFIG: SupportConfig = {
       image_url:
         "https://raw.githubusercontent.com/shuoshuo1234/moondock/main/support/qr-alipay.png",
       qr_payload: "https://qr.alipay.com/fkx10855ehxktbvclwicdf6",
-      note: "随缘投喂，备注昵称下版写进鸣谢~",
+      note: "随缘投喂，备注一下会显示在鸣谢名单哦！",
       link_url: "",
     },
   ],

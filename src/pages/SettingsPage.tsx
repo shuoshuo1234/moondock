@@ -49,6 +49,8 @@ interface SettingsPageProps {
   onApplyUpdate: () => void;
   onRollbackUpdate: () => void;
   onClearUpdateCache: () => void;
+  sponsorAutoExpand: boolean;
+  onSponsorAutoExpandChange: (enabled: boolean) => void;
 }
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
@@ -70,6 +72,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onApplyUpdate,
   onRollbackUpdate,
   onClearUpdateCache,
+  sponsorAutoExpand,
+  onSponsorAutoExpandChange,
 }) => {
   const [localSection, setLocalSection] = useState<SettingsSection>("general");
   const section = controlledSection ?? localSection;
@@ -703,6 +707,38 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   {cfgSavedTip && (
                     <span className="text-[11px] text-emerald-400">已保存</span>
                   )}
+                </div>
+
+                {/* 赞赏展开开关 */}
+                <div className="flex items-center justify-between pt-4 border-t border-white/[0.06]">
+                  <div>
+                    <div className="text-[13px] font-medium text-zinc-100">
+                      赞赏展开
+                    </div>
+                    <div className="text-[11px] text-zinc-500">
+                      开启时进入「支持与反馈」默认展开赞赏卡片；关闭后默认缩为悬浮图标
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={sponsorAutoExpand}
+                    aria-label="赞赏展开"
+                    onClick={() => onSponsorAutoExpandChange(!sponsorAutoExpand)}
+                    className={cn(
+                      "w-9 h-5 rounded-full transition-colors p-0.5 shrink-0",
+                      sponsorAutoExpand ? "bg-zinc-100" : "bg-zinc-700"
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "block w-4 h-4 rounded-full transition-transform",
+                        sponsorAutoExpand
+                          ? "translate-x-4 bg-zinc-950"
+                          : "translate-x-0 bg-zinc-300"
+                      )}
+                    />
+                  </button>
                 </div>
               </div>
             </div>

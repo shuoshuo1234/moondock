@@ -836,7 +836,6 @@ export const GalleryPage: React.FC<GalleryPageProps> = ({
           className="block"
         >
           {filteredItems.map((item) => {
-            const boundCount = Object.keys(item.bound_cards || {}).length;
             const cTags =
               localChassisOverride[`${item.folder_name}/${item.char_key}`] ??
               item.chassisTags;
@@ -876,18 +875,12 @@ export const GalleryPage: React.FC<GalleryPageProps> = ({
                       <span className="font-mono text-[10px]">NO COVER</span>
                     </div>
                   )}
-                  <span
-                    data-keep-dark="true"
-                    className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-[#09090B]/75 backdrop-blur-sm border border-white/[0.12] text-[10px] text-zinc-200 z-10"
-                  >
-                    {item.source === "bangumi" ? "番薯采集" : "个人"}
-                  </span>
-                  {boundCount > 0 && (
+                  {activeFolder === "全部" && item.folder_name && (
                     <span
                       data-keep-dark="true"
-                      className="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-emerald-950/80 backdrop-blur-sm border border-emerald-400/30 font-mono text-[10px] text-emerald-300 z-10"
+                      className="absolute top-2 left-2 max-w-[78%] truncate px-1.5 py-0.5 rounded bg-[#09090B]/75 backdrop-blur-sm border border-white/[0.12] text-[10px] text-zinc-200 z-10"
                     >
-                      已绑 {boundCount}
+                      {item.folder_name}
                     </span>
                   )}
                   {uniqueThumbUrls.length > 1 && (

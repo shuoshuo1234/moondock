@@ -9,7 +9,7 @@
       "label": "微信",
       "image_url": "https://raw.githubusercontent.com/shuoshuo1234/moondock/main/support/qr-wechat.png",
       "qr_payload": "wxp://f2f03yoH0JE6UHtV0yGhoQgYCyZ3x9GlrO1-qFKmVK8k1h_5tXtxXVLXkGZX4yPTjc9F",
-      "note": "觉得顺手就请我喝杯冰美式 ☕ 备注昵称会写进鸣谢",
+      "note": "随缘投喂，备注一下会显示在鸣谢名单哦！",
       "link_url": ""
     },
     {
@@ -17,7 +17,7 @@
       "label": "支付宝",
       "image_url": "https://raw.githubusercontent.com/shuoshuo1234/moondock/main/support/qr-alipay.png",
       "qr_payload": "https://qr.alipay.com/fkx10855ehxktbvclwicdf6",
-      "note": "随缘投喂，备注昵称下版写进鸣谢~",
+      "note": "随缘投喂，备注一下会显示在鸣谢名单哦！",
       "link_url": ""
     }
   ],

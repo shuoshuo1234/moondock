@@ -93,16 +93,100 @@ function isInsideFinder(row: number, col: number, count: number): boolean {
   return inTopLeft || inTopRight || inBottomLeft;
 }
 
+function drawCenterBrandBadge(
+  ctx: CanvasRenderingContext2D,
+  brand: PaymentBrand,
+  pixelSize: number
+) {
+  if (brand === "other") return;
+
+  // 严格控制在二维码宽度的 ~20%（面积 <4%，远低于 H 级 30% 容错上限）
+  const outerSize = pixelSize * 0.22;
+  const outerX = (pixelSize - outerSize) / 2;
+  const outerY = (pixelSize - outerSize) / 2;
+
+  // 纯白圆角安全衬底，与周围码点保持清晰隔离
+  ctx.fillStyle = "#FFFFFF";
+  drawRoundedRect(ctx, outerX, outerY, outerSize, outerSize, outerSize * 0.26);
+  ctx.fill();
+
+  const innerSize = outerSize * 0.8;
+  const innerX = (pixelSize - innerSize) / 2;
+  const innerY = (pixelSize - innerSize) / 2;
+  const brandColor = PAYMENT_BRAND_STYLES[brand].primary;
+
+  ctx.save();
+  ctx.translate(innerX, innerY);
+  const s = innerSize / 100;
+  ctx.scale(s, s);
+
+  if (brand === "wechat") {
+    // 微信绿圆角底 + 白色微信支付气泡对勾
+    ctx.fillStyle = brandColor;
+    drawRoundedRect(ctx, 0, 0, 100, 100, 24);
+    ctx.fill();
+
+    // 气泡轮廓
+    ctx.fillStyle = "#FFFFFF";
+    ctx.beginPath();
+    ctx.ellipse(50, 48, 32, 26, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(31, 67);
+    ctx.lineTo(24, 80);
+    ctx.lineTo(42, 72);
+    ctx.closePath();
+    ctx.fill();
+
+    // 内部绿色对勾
+    ctx.strokeStyle = brandColor;
+    ctx.lineWidth = 8.5;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(36, 48);
+    ctx.lineTo(46, 58);
+    ctx.lineTo(66, 39);
+    ctx.stroke();
+  } else if (brand === "alipay") {
+    // 支付宝蓝圆角底 + 白色「支」字标志
+    ctx.fillStyle = brandColor;
+    drawRoundedRect(ctx, 0, 0, 100, 100, 24);
+    ctx.fill();
+
+    ctx.strokeStyle = "#FFFFFF";
+    ctx.lineWidth = 8.2;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    // 顶部横 + 竖
+    ctx.moveTo(26, 30);
+    ctx.lineTo(74, 30);
+    ctx.moveTo(50, 18);
+    ctx.lineTo(50, 42);
+    // 中横 + 撇弯钩 + 捺
+    ctx.moveTo(30, 43);
+    ctx.lineTo(70, 43);
+    ctx.bezierCurveTo(66, 62, 54, 74, 38, 79);
+    ctx.bezierCurveTo(26, 82, 20, 74, 24, 66);
+    ctx.bezierCurveTo(28, 59, 41, 58, 55, 64);
+    ctx.lineTo(80, 77);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
 /**
- * Render a clean, UI-harmonized QR code from payload with subtle brand-colored finder cores.
- * Maintains full quiet zone and high contrast so WeChat / Alipay scan instantly.
+ * Render a clean, UI-harmonized QR code from payload with H-level (30%) error correction
+ * and a centered WeChat / Alipay brand badge for instant trust and reliable scanning.
  */
 export function renderStyledQrDataUrl(
   payload: string,
   brand: PaymentBrand,
   pixelSize = 480
 ): string {
-  const qr = QRCode.create(payload, { errorCorrectionLevel: "M" });
+  const qr = QRCode.create(payload, { errorCorrectionLevel: "H" });
   const count = qr.modules.size;
   const quietModules = 3;
   const totalModules = count + quietModules * 2;
@@ -165,6 +249,9 @@ export function renderStyledQrDataUrl(
   drawFinder(0, 0);
   drawFinder(0, count - 7);
   drawFinder(count - 7, 0);
+
+  // Center brand icon over H-level QR
+  drawCenterBrandBadge(ctx, brand, pixelSize);
 
   return canvas.toDataURL("image/png");
 }

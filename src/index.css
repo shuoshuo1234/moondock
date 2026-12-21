@@ -370,3 +370,26 @@ html[data-theme="light"] [data-keep-light="true"] {
   border: 1px solid rgba(24, 24, 27, 0.12);
   color: #18181b;
 }
+
+@keyframes sponsor-heartbeat {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  18% {
+    transform: scale(1.22);
+  }
+  34% {
+    transform: scale(0.98);
+  }
+  52% {
+    transform: scale(1.16);
+  }
+  70% {
+    transform: scale(1);
+  }
+}
+
+.sponsor-card:hover .sponsor-heart {
+  animation: sponsor-heartbeat 1.15s ease-in-out infinite;
+}

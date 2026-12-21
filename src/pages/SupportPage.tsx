@@ -63,6 +63,7 @@ interface SupportPageProps {
   activeModelName: string;
   recentLogs: LogEntry[];
   updateConfig: UpdateConfig;
+  sponsorAutoExpand: boolean;
   issues: GithubIssueSummary[];
   onIssuesChange: (list: GithubIssueSummary[]) => void;
   onAppendLog: (
@@ -113,34 +114,53 @@ async function openExternalUrl(url: string): Promise<void> {
 
 const BrandWatermarkSvg: React.FC<{ brand: PaymentBrand }> = ({ brand }) => {
   if (brand === "wechat") {
-    // 微信支付气泡对勾徽标
+    // 微信支付气泡对勾徽标（SVG mask 真正镂空，暗/亮色主题皆通透）
     return (
       <svg viewBox="0 0 120 120" fill="none" className="w-full h-full" aria-hidden="true">
+        <defs>
+          <mask id="moondock-wm-wechat-mask">
+            <rect width="120" height="120" fill="white" />
+            <path
+              d="M39.5 58.5l13.2 12.5 29.5-26.5"
+              stroke="black"
+              strokeWidth="9.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </mask>
+        </defs>
         <path
           d="M60 16C32.4 16 10 35.1 10 58.6c0 12.6 6.5 23.9 16.8 31.7l-4.5 13.7 15.6-7.7c6.8 2.2 14.3 3.4 22.1 3.4 27.6 0 50-19.1 50-41.1C110 35.1 87.6 16 60 16Z"
           fill="currentColor"
-        />
-        <path
-          d="M39.5 58.5l13.2 12.5 29.5-26.5"
-          stroke="#09090B"
-          strokeWidth="8.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+          mask="url(#moondock-wm-wechat-mask)"
         />
       </svg>
     );
   }
   if (brand === "alipay") {
-    // 支付宝圆角方形「支」徽标
+    // 支付宝圆角方形「支」徽标（SVG mask 真正镂空）
     return (
       <svg viewBox="0 0 120 120" fill="none" className="w-full h-full" aria-hidden="true">
-        <rect x="12" y="12" width="96" height="96" rx="22" fill="currentColor" />
-        <path
-          d="M34 38h52M60 26v24M38 50h44c-3.5 17-12.5 31.5-27 40.5-10.5 6.4-21.5 3.6-22.5-3.8-1-7.4 7.5-14.2 21-13.5 14.5.8 32 10.8 49.5 19.5"
-          stroke="#09090B"
-          strokeWidth="7.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+        <defs>
+          <mask id="moondock-wm-alipay-mask">
+            <rect width="120" height="120" fill="white" />
+            <path
+              d="M34 38h52M60 26v24M38 50h44c-3.5 17-12.5 31.5-27 40.5-10.5 6.4-21.5 3.6-22.5-3.8-1-7.4 7.5-14.2 21-13.5 14.5.8 32 10.8 49.5 19.5"
+              stroke="black"
+              strokeWidth="8.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </mask>
+        </defs>
+        <rect
+          x="12"
+          y="12"
+          width="96"
+          height="96"
+          rx="22"
+          fill="currentColor"
+          mask="url(#moondock-wm-alipay-mask)"
         />
       </svg>
     );
@@ -156,15 +176,15 @@ export const SupportPage: React.FC<SupportPageProps> = ({
   activeModelName,
   recentLogs,
   updateConfig,
+  sponsorAutoExpand,
   issues,
   onIssuesChange,
   onAppendLog,
 }) => {
-  // 远端支持配置（二维码 + 赞助名单 + 可选 OAuth Client ID）
+  // 远端支持配置（先秒开本地缓存，随后后台静默自动同步最新配置）
   const [supportConfig, setSupportConfig] = useState<SupportConfig>(
     () => loadCachedSupportConfig().config
   );
-  const [syncingConfig, setSyncingConfig] = useState(false);
   const [styledQrMap, setStyledQrMap] = useState<Record<string, OptimizedQrResult>>({});
   const [activeChannelId, setActiveChannelId] = useState<string>("wechat");
   const [qrZoomUrl, setQrZoomUrl] = useState<{
@@ -172,7 +192,13 @@ export const SupportPage: React.FC<SupportPageProps> = ({
     url: string;
     brand: PaymentBrand;
   } | null>(null);
-  const [sponsorMinimized, setSponsorMinimized] = useState(false);
+  const [sponsorMinimized, setSponsorMinimized] = useState<boolean>(
+    () => !sponsorAutoExpand
+  );
+
+  useEffect(() => {
+    setSponsorMinimized(!sponsorAutoExpand);
+  }, [sponsorAutoExpand]);
 
   // 仓库 Star 数据
   const [repoStats, setRepoStats] = useState<Record<string, RepoStat>>({});
@@ -240,13 +266,8 @@ export const SupportPage: React.FC<SupportPageProps> = ({
     }
   }, [issues]);
 
-  const fetchSupportConfigNow = async (force = false) => {
+  const fetchSupportConfigNow = async () => {
     const cached = loadCachedSupportConfig();
-    if (!force && cached.isFresh && cached.fetchedAtMs > 0) {
-      setSupportConfig(cached.config);
-      return cached.config;
-    }
-    setSyncingConfig(true);
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const res = await invoke<SupportConfigFetchResult>("fetch_support_config", {
@@ -260,8 +281,6 @@ export const SupportPage: React.FC<SupportPageProps> = ({
       return res.config;
     } catch {
       return cached.config;
-    } finally {
-      setSyncingConfig(false);
     }
   };
 
@@ -314,7 +333,7 @@ export const SupportPage: React.FC<SupportPageProps> = ({
       } catch {
         // ignore in browser preview
       }
-      await Promise.all([fetchSupportConfigNow(false), fetchRepoStatsNow()]);
+      await Promise.all([fetchSupportConfigNow(), fetchRepoStatsNow()]);
     })();
     return () => {
       cancelled = true;
@@ -1029,42 +1048,40 @@ export const SupportPage: React.FC<SupportPageProps> = ({
             </div>
           </section>
 
-        {/* 右 4 列（窄版）：实时赞助二维码（左下角低透明渐隐品牌大水印，无彩色粗描边） */}
+        {/* 右 4 列（窄版）：实时赞助二维码（左下角镂空渐隐品牌大水印 + 悬停心跳） */}
         {!sponsorMinimized && (
-          <section className="col-span-12 lg:col-span-4 rounded-xl bg-[#141417] border border-white/[0.07] p-4 space-y-3.5 relative overflow-hidden">
-            {/* 左下角微弱品牌光晕 + 渐隐大 Logo 水印 */}
+          <section className="sponsor-card col-span-12 lg:col-span-4 rounded-xl bg-[#141417] border border-white/[0.07] p-4 relative overflow-hidden">
+            {/* 左下角品牌微光 + 镂空渐隐大 Logo 水印（不放 space-y 避免 Tailwind v4 给 absolute 子元素加 margin-bottom 导致断层） */}
             <div
               className="pointer-events-none select-none absolute inset-0 transition-opacity duration-300"
               style={{
                 background:
                   activeBrand === "wechat"
-                    ? "radial-gradient(circle at 0% 100%, rgba(7, 193, 96, 0.09) 0%, transparent 62%)"
+                    ? "radial-gradient(circle at 0% 100%, rgba(7, 193, 96, 0.14) 0%, transparent 72%)"
                     : activeBrand === "alipay"
-                    ? "radial-gradient(circle at 0% 100%, rgba(22, 119, 255, 0.09) 0%, transparent 62%)"
+                    ? "radial-gradient(circle at 0% 100%, rgba(22, 119, 255, 0.14) 0%, transparent 72%)"
                     : "none",
               }}
             />
             {activeBrand !== "other" && (
               <div
-                className="pointer-events-none select-none absolute -bottom-6 -left-5 w-36 h-36 opacity-[0.11] transition-all duration-300"
+                className="pointer-events-none select-none absolute -bottom-6 -left-5 w-36 h-36 opacity-[0.24] transition-all duration-300"
                 style={{
                   color: activeBrandStyle.primary,
                   WebkitMaskImage:
-                    "linear-gradient(38deg, rgba(0,0,0,0.95) 0%, rgba(0,0,0,0.42) 52%, transparent 86%)",
+                    "linear-gradient(38deg, rgba(0,0,0,0.98) 0%, rgba(0,0,0,0.52) 55%, transparent 90%)",
                   maskImage:
-                    "linear-gradient(38deg, rgba(0,0,0,0.95) 0%, rgba(0,0,0,0.42) 52%, transparent 86%)",
+                    "linear-gradient(38deg, rgba(0,0,0,0.98) 0%, rgba(0,0,0,0.52) 55%, transparent 90%)",
                 }}
               >
                 <BrandWatermarkSvg brand={activeBrand} />
               </div>
             )}
 
-            <div className="relative z-10 flex items-center justify-between gap-2">
+            <div className="relative z-10 space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 min-w-0">
-                <span
-                  className="w-2 h-2 rounded-full shrink-0 transition-colors"
-                  style={{ backgroundColor: activeBrandStyle.primary }}
-                />
+                <Heart className="w-4 h-4 text-rose-400 fill-rose-400 sponsor-heart shrink-0" />
                 <h2 className="text-[13px] font-medium text-zinc-100 truncate">赞赏</h2>
               </div>
               <div className="flex items-center gap-1 shrink-0">
@@ -1097,15 +1114,6 @@ export const SupportPage: React.FC<SupportPageProps> = ({
                     );
                   })}
                 </div>
-                <button
-                  type="button"
-                  disabled={syncingConfig}
-                  onClick={() => void fetchSupportConfigNow(true)}
-                  title="同步最新二维码"
-                  className="p-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors"
-                >
-                  <RefreshCw className={cn("w-3.5 h-3.5", syncingConfig && "animate-spin")} />
-                </button>
                 <button
                   type="button"
                   onClick={() => setSponsorMinimized(true)}
@@ -1171,6 +1179,7 @@ export const SupportPage: React.FC<SupportPageProps> = ({
                   <ExternalLink className="w-3 h-3" />
                 </button>
               )}
+              </div>
             </div>
           </section>
         )}
@@ -1445,18 +1454,15 @@ export const SupportPage: React.FC<SupportPageProps> = ({
           </div>
         </div>
       )}
-      {/* 缩小的赞赏悬浮图标（点击展开，切换页面重进也会自动展开） */}
+      {/* 缩小的赞赏悬浮图标（点击展开；若开启「赞赏展开」则下次重进自动展开） */}
       {sponsorMinimized && (
         <button
           type="button"
           onClick={() => setSponsorMinimized(false)}
           title="展开赞赏卡片"
-          className="fixed bottom-11 right-7 z-30 inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-[#141417] hover:bg-white/[0.1] border border-white/[0.14] shadow-xl text-[12px] font-medium text-zinc-100 transition-all hover:scale-105 cursor-pointer"
+          className="sponsor-card fixed bottom-11 right-7 z-30 inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-[#141417] hover:bg-white/[0.1] border border-white/[0.14] shadow-xl text-[12px] font-medium text-zinc-100 transition-all hover:scale-105 cursor-pointer"
         >
-          <Heart
-            className="w-4 h-4"
-            style={{ color: activeBrandStyle.primary }}
-          />
+          <Heart className="w-4 h-4 text-rose-400 fill-rose-400 sponsor-heart" />
           <span>赞赏</span>
         </button>
       )}

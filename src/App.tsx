@@ -51,7 +51,9 @@ import {
 import {
   FEEDBACK_REPO,
   hasUnseenIssueUpdates,
+  loadSponsorAutoExpand,
   loadTrackedIssueNumbers,
+  saveSponsorAutoExpand,
   type GithubIssueSummary,
 } from "./lib/supportService";
 
@@ -139,6 +141,14 @@ export function App() {
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
     applyTheme(loadThemeMode())
   );
+  const [sponsorAutoExpand, setSponsorAutoExpand] = useState<boolean>(() =>
+    loadSponsorAutoExpand()
+  );
+
+  const handleSponsorAutoExpandChange = (enabled: boolean) => {
+    setSponsorAutoExpand(enabled);
+    saveSponsorAutoExpand(enabled);
+  };
 
   // 分层增量更新状态
   const [updateConfig, setUpdateConfig] = useState<UpdateConfig>(() => loadUpdateConfig());
@@ -1149,6 +1159,7 @@ export function App() {
                   }
                   recentLogs={logs}
                   updateConfig={updateConfig}
+                  sponsorAutoExpand={sponsorAutoExpand}
                   issues={supportIssues}
                   onIssuesChange={setSupportIssues}
                   onAppendLog={appendLog}
@@ -1174,6 +1185,8 @@ export function App() {
                   onApplyUpdate={() => void handleApplyUpdate()}
                   onRollbackUpdate={() => void handleRollbackUpdate()}
                   onClearUpdateCache={() => void handleClearUpdateCache()}
+                  sponsorAutoExpand={sponsorAutoExpand}
+                  onSponsorAutoExpandChange={handleSponsorAutoExpandChange}
                 />
               )}
             </div>

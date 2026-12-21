@@ -18,12 +18,12 @@ import {
   QrCode,
   X,
   Minus,
-  Settings2,
 } from "lucide-react";
 import { cn } from "../lib/utils";
 import type { LogEntry } from "./ConsolePage";
 import type { UpdateConfig } from "../lib/updaterService";
 import {
+  DEFAULT_GITHUB_OAUTH_CLIENT_ID,
   FEEDBACK_REPO,
   REPO_CARDS,
   SUPPORT_CONFIG_RAW_URL,
@@ -31,11 +31,9 @@ import {
   buildDiagnosticSnapshot,
   formatIsoDateShort,
   loadCachedSupportConfig,
-  loadCustomGithubClientId,
   loadTrackedIssueNumbers,
   markIssuesSeen,
   saveCachedSupportConfig,
-  saveCustomGithubClientId,
   trackIssueNumber,
   translateIssueProgress,
   type DeviceFlowStart,
@@ -212,10 +210,6 @@ export const SupportPage: React.FC<SupportPageProps> = ({
     expires_at: null,
     has_refresh_token: false,
   });
-  const [customClientId, setCustomClientId] = useState<string>(() =>
-    loadCustomGithubClientId()
-  );
-  const [clientIdPanelOpen, setClientIdPanelOpen] = useState(false);
   const [deviceFlow, setDeviceFlow] = useState<DeviceFlowStart | null>(null);
   const [deviceStatusText, setDeviceStatusText] = useState("");
   const [startingAuth, setStartingAuth] = useState(false);
@@ -246,7 +240,7 @@ export const SupportPage: React.FC<SupportPageProps> = ({
 
   const proxyUrl = updateConfig.proxy_url.trim() || null;
   const effectiveClientId =
-    customClientId.trim() || supportConfig.github_oauth_client_id.trim();
+    supportConfig.github_oauth_client_id.trim() || DEFAULT_GITHUB_OAUTH_CLIENT_ID;
 
   const stopDevicePoll = () => {
     if (pollTimerRef.current !== null) {
@@ -411,14 +405,6 @@ export const SupportPage: React.FC<SupportPageProps> = ({
   }, [title, proxyUrl]);
 
   const startGithubLogin = async () => {
-    if (!effectiveClientId) {
-      setClientIdPanelOpen(true);
-      setNotice({
-        type: "info",
-        text: "尚未配置 GitHub OAuth Client ID：可展开下方配置填入，或直接点击「浏览器提交」免登录反馈。",
-      });
-      return;
-    }
     stopDevicePoll();
     setStartingAuth(true);
     setNotice(null);
@@ -713,19 +699,6 @@ export const SupportPage: React.FC<SupportPageProps> = ({
               通过 GitHub 登录
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setClientIdPanelOpen((v) => !v)}
-            title="OAuth Client ID 设置"
-            className={cn(
-              "p-1.5 rounded-md border transition-colors",
-              clientIdPanelOpen
-                ? "bg-white/[0.1] border-white/[0.16] text-zinc-100"
-                : "bg-[#141417] border-white/[0.08] text-zinc-400 hover:text-zinc-100"
-            )}
-          >
-            <Settings2 className="w-3.5 h-3.5" />
-          </button>
         </div>
       </div>
 
@@ -773,44 +746,6 @@ export const SupportPage: React.FC<SupportPageProps> = ({
           );
         })}
       </div>
-
-      {/* 可选 OAuth Client ID 折叠配置 */}
-      {clientIdPanelOpen && (
-        <div className="rounded-xl bg-[#141417] border border-white/[0.08] p-3.5 space-y-2">
-          <div className="flex items-center justify-between text-[12px]">
-            <span className="font-medium text-zinc-200">
-              GitHub OAuth Device Flow Client ID（可选）
-            </span>
-            <span className="text-[11px] text-zinc-500">
-              所有登录与提交均直连 GitHub 官方 API 或个人代理，绝不经过公共加速站
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              value={customClientId}
-              onChange={(e) => setCustomClientId(e.target.value)}
-              placeholder={
-                supportConfig.github_oauth_client_id
-                  ? `已从远端配置继承：${supportConfig.github_oauth_client_id}`
-                  : "填入 GitHub App / OAuth App Client ID（需开启 Device Flow）"
-              }
-              className="flex-1 px-3 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] font-mono text-[12px] text-zinc-200 focus:outline-none focus:border-white/25"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                saveCustomGithubClientId(customClientId);
-                setNotice({ type: "success", text: "已保存本机 Client ID 配置" });
-                setClientIdPanelOpen(false);
-              }}
-              className="px-3 py-1.5 rounded-md bg-zinc-50 text-zinc-950 text-[12px] font-medium"
-            >
-              保存
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Device Flow 配对码引导卡 */}
       {deviceFlow && (

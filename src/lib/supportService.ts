@@ -19,7 +19,8 @@ export const REPO_CARDS = [
   },
 ] as const;
 
-const SUPPORT_CACHE_KEY = "moondock.support.configCache.v4";
+const SUPPORT_CACHE_KEY = "moondock.support.configCache.v5";
+export const DEFAULT_GITHUB_OAUTH_CLIENT_ID = "Ov23li0FM7HoEW3Thslc";
 const TRACKED_ISSUES_KEY = "moondock.support.trackedIssues.v1";
 const SEEN_UPDATES_KEY = "moondock.support.seenIssueUpdates.v1";
 const CUSTOM_CLIENT_ID_KEY = "moondock.support.githubClientId.v1";
@@ -141,7 +142,7 @@ export const FALLBACK_SUPPORT_CONFIG: SupportConfig = {
   schema_version: 1,
   updated_at: "2026-12-21",
   notice: "",
-  github_oauth_client_id: "",
+  github_oauth_client_id: DEFAULT_GITHUB_OAUTH_CLIENT_ID,
   qr_channels: [
     {
       id: "wechat",

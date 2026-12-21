@@ -19,7 +19,7 @@ export const REPO_CARDS = [
   },
 ] as const;
 
-const SUPPORT_CACHE_KEY = "moondock.support.configCache.v3";
+const SUPPORT_CACHE_KEY = "moondock.support.configCache.v4";
 const TRACKED_ISSUES_KEY = "moondock.support.trackedIssues.v1";
 const SEEN_UPDATES_KEY = "moondock.support.seenIssueUpdates.v1";
 const CUSTOM_CLIENT_ID_KEY = "moondock.support.githubClientId.v1";
@@ -150,7 +150,7 @@ export const FALLBACK_SUPPORT_CONFIG: SupportConfig = {
         "https://raw.githubusercontent.com/shuoshuo1234/moondock/main/support/qr-wechat.png",
       qr_payload:
         "wxp://f2f03yoH0JE6UHtV0yGhoQgYCyZ3x9GlrO1-qFKmVK8k1h_5tXtxXVLXkGZX4yPTjc9F",
-      note: "随缘投喂，备注一下昵称会写进鸣谢名单哦！",
+      note: "投喂别忘记备注一下，每一个赞赏者都会有名字。",
       link_url: "",
     },
     {
@@ -159,7 +159,7 @@ export const FALLBACK_SUPPORT_CONFIG: SupportConfig = {
       image_url:
         "https://raw.githubusercontent.com/shuoshuo1234/moondock/main/support/qr-alipay.png",
       qr_payload: "https://qr.alipay.com/fkx10855ehxktbvclwicdf6",
-      note: "随缘投喂，备注一下昵称会写进鸣谢名单哦！",
+      note: "投喂别忘记备注一下，每一个赞赏者都会有名字。",
       link_url: "",
     },
   ],

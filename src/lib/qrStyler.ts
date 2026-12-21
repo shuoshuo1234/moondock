@@ -18,7 +18,7 @@ export const PAYMENT_BRAND_STYLES: Record<PaymentBrand, PaymentBrandStyle> = {
   wechat: {
     brand: "wechat",
     name: "微信支付",
-    scanHint: "微信扫一扫",
+    scanHint: "随缘赞赏投喂",
     primary: "#07C160",
     finderAccent: "#06A853",
     softBg: "rgba(7, 193, 96, 0.14)",
@@ -28,7 +28,7 @@ export const PAYMENT_BRAND_STYLES: Record<PaymentBrand, PaymentBrandStyle> = {
   alipay: {
     brand: "alipay",
     name: "支付宝",
-    scanHint: "支付宝扫一扫",
+    scanHint: "随缘赞赏投喂",
     primary: "#1677FF",
     finderAccent: "#1668E8",
     softBg: "rgba(22, 119, 255, 0.14)",
@@ -38,7 +38,7 @@ export const PAYMENT_BRAND_STYLES: Record<PaymentBrand, PaymentBrandStyle> = {
   other: {
     brand: "other",
     name: "扫码赞赏",
-    scanHint: "手机扫一扫",
+    scanHint: "随缘赞赏投喂",
     primary: "#A1A1AA",
     finderAccent: "#18181B",
     softBg: "rgba(255, 255, 255, 0.08)",

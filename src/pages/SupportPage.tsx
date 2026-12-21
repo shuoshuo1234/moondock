@@ -1079,51 +1079,52 @@ export const SupportPage: React.FC<SupportPageProps> = ({
             )}
 
             <div className="relative z-10 space-y-3.5">
-              <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <Heart className="w-4 h-4 text-rose-400 fill-rose-400 sponsor-heart shrink-0" />
-                <h2 className="text-[13px] font-medium text-zinc-100 truncate">赞赏</h2>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                <div className="flex items-center gap-0.5 bg-[#09090B] p-0.5 rounded-md border border-white/[0.07]">
-                  {supportConfig.qr_channels.map((ch) => {
-                    const chBrand = detectPaymentBrand(`${ch.id} ${ch.label}`, ch.qr_payload);
-                    const chStyle = PAYMENT_BRAND_STYLES[chBrand];
-                    const isActive = activeChannel?.id === ch.id;
-                    return (
-                      <button
-                        key={ch.id}
-                        type="button"
-                        onClick={() => setActiveChannelId(ch.id)}
-                        className={cn(
-                          "inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] transition-colors",
-                          isActive
-                            ? "bg-white/[0.1] text-zinc-50 font-medium"
-                            : "text-zinc-400 hover:text-zinc-200"
-                        )}
-                      >
-                        <span
-                          className="w-1.5 h-1.5 rounded-full shrink-0 transition-opacity"
-                          style={{
-                            backgroundColor: chStyle.primary,
-                            opacity: isActive ? 1 : 0.45,
-                          }}
-                        />
-                        {ch.label}
-                      </button>
-                    );
-                  })}
+              <div className="grid grid-cols-[24px_1fr_24px] items-center gap-2">
+                <div className="flex items-center justify-start">
+                  <Heart className="w-4 h-4 text-rose-400 fill-rose-400 sponsor-heart shrink-0" />
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSponsorMinimized(true)}
-                  title="缩小为悬浮图标"
-                  className="p-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors"
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center justify-center">
+                  <div className="inline-flex items-center gap-0.5 bg-[#09090B] p-0.5 rounded-md border border-white/[0.07]">
+                    {supportConfig.qr_channels.map((ch) => {
+                      const chBrand = detectPaymentBrand(`${ch.id} ${ch.label}`, ch.qr_payload);
+                      const chStyle = PAYMENT_BRAND_STYLES[chBrand];
+                      const isActive = activeChannel?.id === ch.id;
+                      return (
+                        <button
+                          key={ch.id}
+                          type="button"
+                          onClick={() => setActiveChannelId(ch.id)}
+                          className={cn(
+                            "inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] transition-colors",
+                            isActive
+                              ? "bg-white/[0.1] text-zinc-50 font-medium"
+                              : "text-zinc-400 hover:text-zinc-200"
+                          )}
+                        >
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0 transition-opacity"
+                            style={{
+                              backgroundColor: chStyle.primary,
+                              opacity: isActive ? 1 : 0.45,
+                            }}
+                          />
+                          {ch.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="flex items-center justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setSponsorMinimized(true)}
+                    title="缩小为悬浮图标"
+                    className="p-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
-            </div>
 
             <div className="relative z-10 flex flex-col items-center text-center space-y-2.5">
               {activeQrImgSrc ? (

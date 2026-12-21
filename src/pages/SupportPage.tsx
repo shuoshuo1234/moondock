@@ -421,6 +421,7 @@ export const SupportPage: React.FC<SupportPageProps> = ({
       window.setTimeout(() => setCodeCopied(false), 1800);
 
       let pollSec = Math.max(5, start.interval || 5);
+      let consecutiveErrors = 0;
       const pollOnce = async () => {
         try {
           const res = await invoke<DeviceFlowPollResult>("github_device_poll", {
@@ -428,6 +429,7 @@ export const SupportPage: React.FC<SupportPageProps> = ({
             deviceCode: start.device_code,
             proxyUrl,
           });
+          consecutiveErrors = 0;
           setDeviceStatusText(res.message);
           if (res.status === "authorized" && res.session) {
             stopDevicePoll();
@@ -455,9 +457,20 @@ export const SupportPage: React.FC<SupportPageProps> = ({
           setDeviceFlow(null);
           setNotice({ type: "error", text: res.message });
         } catch (err) {
+          consecutiveErrors += 1;
+          const msg = err instanceof Error ? err.message : String(err);
+          if (consecutiveErrors <= 6) {
+            setDeviceStatusText(
+              `网络短暂波动，正在自动重试同步授权状态 (${consecutiveErrors}/6)...`
+            );
+            pollTimerRef.current = window.setTimeout(
+              () => void pollOnce(),
+              Math.max(pollSec, 4) * 1000
+            );
+            return;
+          }
           stopDevicePoll();
           setDeviceFlow(null);
-          const msg = err instanceof Error ? err.message : String(err);
           setNotice({ type: "error", text: `授权轮询失败：${msg}` });
         }
       };

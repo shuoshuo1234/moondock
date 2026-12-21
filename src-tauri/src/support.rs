@@ -42,10 +42,129 @@ fn sanitize_proxy(proxy: Option<&str>) -> Option<String> {
     let lower = p.to_ascii_lowercase();
     if (lower.starts_with("http://")
         || lower.starts_with("https://")
-        || lower.starts_with("socks5://"))
+        || lower.starts_with("socks5://")
+        || lower.starts_with("socks5h://"))
         && !p.chars().any(|c| c.is_whitespace() || c.is_control())
     {
         return Some(p.to_string());
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn parse_windows_proxy_server(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // 形式 1: "127.0.0.1:7890" 或 "http://127.0.0.1:7890"
+    if !trimmed.contains('=') {
+        if trimmed.contains("://") {
+            return sanitize_proxy(Some(trimmed));
+        }
+        return sanitize_proxy(Some(&format!("http://{}", trimmed)));
+    }
+    // 形式 2: "http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7891"
+    let mut https_val: Option<&str> = None;
+    let mut http_val: Option<&str> = None;
+    let mut socks_val: Option<&str> = None;
+    for part in trimmed.split(';') {
+        if let Some((k, v)) = part.split_once('=') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            if val.is_empty() {
+                continue;
+            }
+            match key.as_str() {
+                "https" => https_val = Some(val),
+                "http" => http_val = Some(val),
+                "socks" | "socks5" => socks_val = Some(val),
+                _ => {}
+            }
+        }
+    }
+    if let Some(v) = https_val.or(http_val) {
+        let full = if v.contains("://") {
+            v.to_string()
+        } else {
+            format!("http://{}", v)
+        };
+        return sanitize_proxy(Some(&full));
+    }
+    if let Some(v) = socks_val {
+        let full = if v.contains("://") {
+            v.to_string()
+        } else {
+            format!("socks5h://{}", v)
+        };
+        return sanitize_proxy(Some(&full));
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn detect_windows_system_proxy() -> Option<String> {
+    let mut cmd = Command::new("reg.exe");
+    cmd.args([
+        "query",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+    configure_hidden_command(&mut cmd);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut enabled = false;
+    let mut server: Option<String> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with("ProxyEnable") {
+            if let Some(val) = t.split_whitespace().last() {
+                enabled = val == "0x1" || val == "1";
+            }
+        } else if t.starts_with("ProxyServer") {
+            // 格式: ProxyServer    REG_SZ    127.0.0.1:7890
+            if let Some(idx) = t.find("REG_SZ") {
+                let val = t[idx + "REG_SZ".len()..].trim();
+                if !val.is_empty() {
+                    server = Some(val.to_string());
+                }
+            }
+        }
+    }
+    if !enabled {
+        return None;
+    }
+    parse_windows_proxy_server(server.as_deref()?)
+}
+
+fn resolve_effective_proxy(explicit: Option<&str>) -> Option<String> {
+    if let Some(p) = sanitize_proxy(explicit) {
+        return Some(p);
+    }
+    for key in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+    ] {
+        if let Ok(val) = std::env::var(key) {
+            if let Some(p) = sanitize_proxy(Some(&val)) {
+                return Some(p);
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(p) = detect_windows_system_proxy() {
+            return Some(p);
+        }
     }
     None
 }
@@ -168,18 +287,32 @@ fn encode_base64(input: &[u8]) -> String {
     out
 }
 
-fn curl_request_bytes(
+fn is_transient_curl_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("curl: (35)")
+        || lower.contains("curl: (56)")
+        || lower.contains("curl: (28)")
+        || lower.contains("curl: (52)")
+        || lower.contains("schannel")
+        || lower.contains("ssl/tls")
+        || lower.contains("connection reset")
+        || lower.contains("timed out")
+        || lower.contains("recv failure")
+}
+
+fn curl_request_bytes_once(
     method: &str,
     url: &str,
     headers: &[(&str, String)],
     body_json: Option<&str>,
-    proxy: Option<&str>,
+    effective_proxy: Option<&str>,
     timeout_secs: u64,
 ) -> Result<(u16, Vec<u8>), String> {
     let mut cmd = Command::new("curl.exe");
     cmd.args([
         "-sS",
         "-L",
+        "--ssl-no-revoke",
         "--connect-timeout",
         "10",
         "--max-time",
@@ -195,8 +328,8 @@ fn curl_request_bytes(
     for (k, v) in headers {
         cmd.args(["-H", &format!("{}: {}", k, v)]);
     }
-    if let Some(px) = sanitize_proxy(proxy) {
-        cmd.args(["--proxy", &px]);
+    if let Some(px) = effective_proxy {
+        cmd.args(["--proxy", px]);
     }
     if body_json.is_some() {
         cmd.args(["--data-binary", "@-"]);
@@ -246,6 +379,39 @@ fn curl_request_bytes(
     } else {
         Ok((200, stdout))
     }
+}
+
+fn curl_request_bytes(
+    method: &str,
+    url: &str,
+    headers: &[(&str, String)],
+    body_json: Option<&str>,
+    proxy: Option<&str>,
+    timeout_secs: u64,
+) -> Result<(u16, Vec<u8>), String> {
+    let effective_proxy = resolve_effective_proxy(proxy);
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        match curl_request_bytes_once(
+            method,
+            url,
+            headers,
+            body_json,
+            effective_proxy.as_deref(),
+            timeout_secs,
+        ) {
+            Ok(res) => return Ok(res),
+            Err(err) => {
+                let retryable = is_transient_curl_error(&err);
+                last_err = err;
+                if !retryable || attempt == 2 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(400 * (attempt as u64 + 1)));
+            }
+        }
+    }
+    Err(last_err)
 }
 
 fn curl_json(

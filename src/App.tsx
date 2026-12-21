@@ -91,6 +91,7 @@ const INITIAL_PACKS: ResourcePack[] = [
 ];
 
 const VOICE_ROOT_STORAGE_KEY = "moondock.voice.rootDir.v1";
+const COMFY_URL_STORAGE_KEY = "moondock.comfy.url.v1";
 const SIDECAR_PORT = 7881;
 
 function nowTimeStr(): string {
@@ -124,8 +125,23 @@ export function App() {
   const [serviceError, setServiceError] = useState<string>("");
   const [lanIp, setLanIp] = useState<string>("127.0.0.1");
   const [lanMode] = useState<boolean>(true);
-  const [comfyUrl, setComfyUrl] = useState("http://127.0.0.1:8188");
+  const [comfyUrl, setComfyUrl] = useState<string>(() => {
+    try {
+      return localStorage.getItem(COMFY_URL_STORAGE_KEY) || "http://127.0.0.1:8188";
+    } catch {
+      return "http://127.0.0.1:8188";
+    }
+  });
   const [comfyConnected, setComfyConnected] = useState(false);
+
+  const handleComfyUrlChange = useCallback((url: string) => {
+    setComfyUrl(url);
+    try {
+      localStorage.setItem(COMFY_URL_STORAGE_KEY, url);
+    } catch {
+      // ignore
+    }
+  }, []);
   const [voiceRootDir, setVoiceRootDir] = useState<string>(() => {
     try {
       return localStorage.getItem(VOICE_ROOT_STORAGE_KEY) || "E:\\C\\MoonVoice";
@@ -263,6 +279,40 @@ export function App() {
       // 非 Tauri 浏览器预览模式静默忽略
     }
   }, []);
+
+  const syncComfyStatus = useCallback(async () => {
+    const base = comfyUrl.trim().replace(/\/+$/, "");
+    if (!base) {
+      setComfyConnected(false);
+      return;
+    }
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<{ reachable: boolean }>("audit_comfyui", {
+        args: { origin: base, nodes: [] },
+      });
+      setComfyConnected(Boolean(res?.reachable));
+    } catch {
+      // 浏览器 dev 预览兜底探测
+      try {
+        const resp = await fetch(`${base}/system_stats`, {
+          signal: AbortSignal.timeout(2500),
+        });
+        setComfyConnected(resp.ok);
+      } catch {
+        setComfyConnected(false);
+      }
+    }
+  }, [comfyUrl]);
+
+  // 启动即自动探测 ComfyUI，并在后台每 6 秒轮询连接状态
+  useEffect(() => {
+    void syncComfyStatus();
+    const timer = window.setInterval(() => {
+      void syncComfyStatus();
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [syncComfyStatus]);
 
   // 启动时初始化状态、获取 LAN IP、扫描模型并订阅 Rust 实时日志流与更新进度流
   useEffect(() => {
@@ -1136,7 +1186,7 @@ export function App() {
               {activeTab === "engines" && (
                 <EnginesPage
                   comfyUrl={comfyUrl}
-                  onComfyUrlChange={setComfyUrl}
+                  onComfyUrlChange={handleComfyUrlChange}
                   comfyConnected={comfyConnected}
                   onComfyConnectedChange={setComfyConnected}
                   voiceRootDir={voiceRootDir}

@@ -271,7 +271,7 @@ export const SupportPage: React.FC<SupportPageProps> = ({
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const res = await invoke<SupportConfigFetchResult>("fetch_support_config", {
-        rawUrl: SUPPORT_CONFIG_RAW_URL,
+        rawUrl: `${SUPPORT_CONFIG_RAW_URL}?t=${Date.now()}`,
         mirrorPrefixes: updateConfig.mirror_prefixes,
         allowDirectFallback: updateConfig.allow_direct_fallback,
         proxyUrl,

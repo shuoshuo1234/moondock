@@ -5,9 +5,9 @@ export interface LogoConfig {
   dockStroke: number;      // 坞槽粗细 (默认 2.2)
   dockSpan: number;        // 坞槽张角 deg (默认 150)
   moonRadius: number;      // 月牙外圆半径 (默认 4.6)
-  moonCutOffset: number;   // 内圆裁切偏移 (默认 2.2)
-  moonOffsetY: number;     // 月牙垂直偏移 (默认 -0.55)
-  moonRotate: number;      // 月牙倾角 deg (默认 0，完全水平对称居中)
+  moonCutOffset: number;   // 内圆裁切偏移 (默认 2.55)
+  moonOffsetY: number;     // 月牙垂直偏移 (默认 -0.2)
+  moonRotate: number;      // 月牙倾角 deg (默认 41)
   moonRoundness: number;   // 月牙圆角柔化度 (默认 1.05)
 }
 
@@ -16,13 +16,13 @@ export const DEFAULT_LOGO_CONFIG: LogoConfig = {
   dockStroke: 2.2,
   dockSpan: 150,
   moonRadius: 4.6,
-  moonCutOffset: 2.2,
-  moonOffsetY: -0.55,
-  moonRotate: 0,
+  moonCutOffset: 2.55,
+  moonOffsetY: -0.2,
+  moonRotate: 41,
   moonRoundness: 1.05,
 };
 
-const STORAGE_KEY = "moondock.logo.config.v2";
+const STORAGE_KEY = "moondock.logo.config.v3";
 const UPDATE_EVENT = "moondock:logo-updated";
 
 export function loadLogoConfig(): LogoConfig {

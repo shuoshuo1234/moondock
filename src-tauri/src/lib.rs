@@ -1,3 +1,7 @@
+mod data_hub;
+mod support;
+mod updater;
+
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -69,11 +73,11 @@ struct VoiceScanResult {
 }
 
 #[derive(Serialize, Clone)]
-struct ServiceStatusResult {
-    backend_running: bool,
-    sidecar_running: bool,
-    backend_port: u16,
-    sidecar_port: u16,
+pub(crate) struct ServiceStatusResult {
+    pub(crate) backend_running: bool,
+    pub(crate) sidecar_running: bool,
+    pub(crate) backend_port: u16,
+    pub(crate) sidecar_port: u16,
 }
 
 #[derive(Serialize, Clone)]
@@ -89,7 +93,7 @@ struct ComfyAuditArgs {
     nodes: Vec<String>,
 }
 
-fn emit_service_log(app: &AppHandle, level: &str, message: impl Into<String>) {
+pub(crate) fn emit_service_log(app: &AppHandle, level: &str, message: impl Into<String>) {
     let _ = app.emit(
         "service-log",
         ServiceLogEvent {
@@ -157,7 +161,7 @@ fn attach_log_pipes(app: &AppHandle, child: &mut Child, tag: &'static str) {
     }
 }
 
-fn configure_hidden_command(cmd: &mut Command) {
+pub(crate) fn configure_hidden_command(cmd: &mut Command) {
     #[cfg(target_os = "windows")]
     {
         cmd.creation_flags(CREATE_NO_WINDOW);
@@ -319,7 +323,7 @@ fn http_health_ok(port: u16, timeout_ms: u64) -> bool {
     (200..300).contains(&status_code)
 }
 
-fn probe_service_status() -> ServiceStatusResult {
+pub(crate) fn probe_service_status() -> ServiceStatusResult {
     ServiceStatusResult {
         backend_running: http_health_ok(BACKEND_PORT, 600),
         sidecar_running: http_health_ok(SIDECAR_PORT, 600),
@@ -344,7 +348,7 @@ fn kill_image_by_name(image_name: &str) {
     }
 }
 
-fn stop_managed_backend() {
+pub(crate) fn stop_managed_backend() {
     if let Ok(mut guard) = process_registry().lock() {
         if let Some(mut child) = guard.backend.take() {
             let _ = child.kill();
@@ -354,7 +358,7 @@ fn stop_managed_backend() {
     kill_image_by_name("audiocpp_server.exe");
 }
 
-fn stop_managed_sidecar() {
+pub(crate) fn stop_managed_sidecar() {
     if let Ok(mut guard) = process_registry().lock() {
         if let Some(mut child) = guard.sidecar.take() {
             let _ = child.kill();
@@ -364,7 +368,7 @@ fn stop_managed_sidecar() {
     kill_image_by_name("moonvoice-sidecar.exe");
 }
 
-fn spawn_and_wait_backend(app: &AppHandle, root: &Path) -> Result<(), String> {
+pub(crate) fn spawn_and_wait_backend(app: &AppHandle, root: &Path) -> Result<(), String> {
     if http_health_ok(BACKEND_PORT, 600) {
         emit_service_log(app, "info", "语音推理后端 (:7870) 已在运行，直接复用");
         return Ok(());
@@ -434,7 +438,7 @@ fn spawn_and_wait_backend(app: &AppHandle, root: &Path) -> Result<(), String> {
     Err("等待语音推理后端 (:7870) 就绪超时（120秒），请检查显卡显存或运行日志".to_string())
 }
 
-fn spawn_and_wait_sidecar(app: &AppHandle, root: &Path, lan_mode: bool) -> Result<(), String> {
+pub(crate) fn spawn_and_wait_sidecar(app: &AppHandle, root: &Path, lan_mode: bool) -> Result<(), String> {
     if http_health_ok(SIDECAR_PORT, 600) {
         emit_service_log(app, "info", "侧车网关 (:7881) 已在运行，直接复用");
         return Ok(());
@@ -867,7 +871,38 @@ pub fn run() {
             stop_voice_service,
             restart_voice_backend,
             get_lan_ip,
-            allow_firewall
+            allow_firewall,
+            updater::get_app_version,
+            updater::get_updater_state,
+            updater::check_for_updates,
+            updater::stage_updates,
+            updater::apply_staged_update,
+            updater::rollback_last_update,
+            updater::clear_update_cache,
+            data_hub::load_local_gallery,
+            data_hub::load_local_voices,
+            data_hub::load_local_scene_audios,
+            data_hub::read_data_media_data_url,
+            data_hub::create_local_gallery_folder,
+            data_hub::rename_local_gallery_item,
+            data_hub::delete_local_gallery_item,
+            data_hub::set_local_gallery_active_stand,
+            data_hub::set_local_gallery_cover,
+            data_hub::set_ext_audio_enabled,
+            data_hub::update_local_voice_meta,
+            support::fetch_support_config,
+            support::fetch_support_image_data_url,
+            support::fetch_github_repo_stats,
+            support::github_load_session,
+            support::github_logout,
+            support::github_device_start,
+            support::github_device_poll,
+            support::github_refresh_session,
+            support::github_search_issues,
+            support::github_create_issue,
+            support::github_list_my_issues,
+            support::github_get_issue_comments,
+            support::github_add_issue_comment
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

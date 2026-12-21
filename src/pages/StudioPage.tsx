@@ -53,7 +53,7 @@ interface StudioPageProps {
     charName: string;
     imageUrl: string;
     chassisTags: string[];
-  }) => void;
+  }) => Promise<boolean> | boolean | void;
 }
 
 type SeedMode = "random" | "lock" | "fixed";
@@ -116,9 +116,16 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   } | null>(null);
 
   const [saveModalOpen, setSaveModalOpen] = useState(false);
-  const [saveFolder, setSaveFolder] = useState(folders[0] || "个人收藏");
+  const [saveFolder, setSaveFolder] = useState(folders[0] || "自定义");
   const [saveNewFolder, setSaveNewFolder] = useState("");
   const [saveCharName, setSaveCharName] = useState("");
+
+  useEffect(() => {
+    if (folders.length === 0) return;
+    setSaveFolder((prev) =>
+      prev === "__new__" || folders.includes(prev) ? prev : folders[0]
+    );
+  }, [folders]);
 
   const refFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -344,20 +351,25 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     }
   };
 
-  const handleConfirmSave = () => {
+  const handleConfirmSave = async () => {
     const folder =
       saveFolder === "__new__"
-        ? saveNewFolder.trim() || "个人收藏"
-        : saveFolder || "个人收藏";
+        ? saveNewFolder.trim() || "自定义"
+        : saveFolder || "自定义";
     const charName = saveCharName.trim();
     if (!charName || !resultUrl) return;
 
-    onSaveToGallery({
+    const ok = await onSaveToGallery({
       folderName: folder,
       charName,
       imageUrl: resultUrl,
       chassisTags,
     });
+    if (ok === false) {
+      setSaveModalOpen(false);
+      notify("error", "存入图坊失败：请先在「总览」启动侧车网关 (:7881) 后重试");
+      return;
+    }
     setSaveModalOpen(false);
     setSaveNewFolder("");
     notify("success", `已存入图坊「${folder} / ${charName}」`);
@@ -644,6 +656,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                             }
                           });
                         }}
+                        data-keep-dark="true"
                         className="absolute top-1 right-1 w-4 h-4 rounded-full bg-black/75 text-zinc-200 flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-rose-500/90 transition-opacity"
                       >
                         <X className="w-2.5 h-2.5" />
@@ -737,6 +750,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                       type="button"
                       onClick={() => setRefImageUrl("")}
                       title="清除参考图"
+                      data-keep-dark="true"
                       className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-black/80 text-zinc-200 flex items-center justify-center hover:bg-rose-500"
                     >
                       <X className="w-2.5 h-2.5" />

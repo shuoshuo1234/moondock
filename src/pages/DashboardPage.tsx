@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import QRCode from "qrcode";
 import {
   Play,
   Square,
@@ -13,6 +14,7 @@ import {
   RefreshCw,
   AlertTriangle,
   Loader2,
+  X,
 } from "lucide-react";
 import { MoonDockMark, type MarkStatus } from "../components/MoonDockMark";
 import type { NavTab } from "../components/Sidebar";
@@ -37,6 +39,7 @@ interface DashboardPageProps {
   onToggleTts: () => void;
   onNavigate: (tab: NavTab) => void;
   packCount: number;
+  voiceCount?: number;
   comfyConnected: boolean;
 }
 
@@ -54,6 +57,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onToggleTts,
   onNavigate,
   packCount,
+  voiceCount = 0,
   comfyConnected,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -61,10 +65,34 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [firewallNotice, setFirewallNotice] = useState<string>("");
   const [pendingModel, setPendingModel] = useState<VoiceModelInfo | null>(null);
   const [switchingModel, setSwitchingModel] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState<string>("");
+  const [qrZoomOpen, setQrZoomOpen] = useState(false);
 
   const lanUrl = `http://${lanIp}:${sidecarPort}`;
   const models = voiceScan?.models ?? [];
   const activeModel = models.find((m) => m.active) ?? null;
+
+  useEffect(() => {
+    let cancelled = false;
+    void QRCode.toDataURL(lanUrl, {
+      width: 320,
+      margin: 2,
+      errorCorrectionLevel: "M",
+      color: {
+        dark: "#09090B",
+        light: "#FFFFFF",
+      },
+    })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl("");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lanUrl]);
 
   const markStatus: MarkStatus =
     ttsState === "starting"
@@ -292,12 +320,26 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 手机端直连
               </h2>
               <p className="text-[11px] text-zinc-400 mt-0.5">
-                同一 Wi-Fi 下酒馆填入即可直连
+                局域网下手机扫码
               </p>
             </div>
-            <div className="w-12 h-12 rounded-lg bg-zinc-50 text-zinc-950 flex items-center justify-center shrink-0">
-              <QrCode className="w-8 h-8" />
-            </div>
+            <button
+              type="button"
+              data-keep-light="true"
+              onClick={() => setQrZoomOpen(true)}
+              title="点击放大二维码"
+              className="w-16 h-16 p-1 rounded-lg bg-white text-zinc-950 flex items-center justify-center shrink-0 border border-white/10 hover:scale-105 transition-transform cursor-pointer overflow-hidden"
+            >
+              {qrDataUrl ? (
+                <img
+                  src={qrDataUrl}
+                  alt={`扫码连接 ${lanUrl}`}
+                  className="w-full h-full object-contain block"
+                />
+              ) : (
+                <QrCode className="w-9 h-9" />
+              )}
+            </button>
           </div>
 
           <div className="space-y-2">
@@ -342,27 +384,27 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </section>
       </div>
 
-      {/* 中部区：小白 3 步就绪引导 */}
+      {/* 中部区：启动前检查 */}
       <section className="space-y-2.5">
         <div className="flex items-center justify-between">
-          <h3 className="text-[12px] font-medium text-zinc-400 uppercase tracking-wider">
-            就绪引导（Checklist）
+          <h3 className="text-[12px] font-medium text-zinc-400">
+            启动前检查
           </h3>
           <span className="font-mono text-[11px] text-zinc-500">
-            {readySteps} / 3 已就绪
+            {readySteps} / 3 好了
           </span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-          {/* 1. 运行环境 */}
+          {/* 1. 语音引擎 */}
           <div className="rounded-xl bg-[#141417] border border-white/[0.07] p-4 flex flex-col justify-between gap-3">
             <div className="flex items-start justify-between">
               <div>
                 <div className="text-[13px] font-medium text-zinc-100">
-                  1. 运行环境
+                  1. 语音引擎
                 </div>
                 <div className="text-[11px] text-zinc-400 mt-0.5">
-                  audiocpp_server + 侧车
+                  本地程序已就位
                 </div>
               </div>
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -372,17 +414,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
           </div>
 
-          {/* 2. 声音大模型 */}
+          {/* 2. 声音模型 */}
           <div className="rounded-xl bg-[#141417] border border-white/[0.07] p-4 flex flex-col justify-between gap-3">
             <div className="flex items-start justify-between">
               <div className="min-w-0">
                 <div className="text-[13px] font-medium text-zinc-100">
-                  2. 声音大模型
+                  2. 声音模型
                 </div>
                 <div className="text-[11px] text-zinc-400 mt-0.5 truncate">
                   {activeModel
                     ? `${activeModel.name} (${formatBytes(activeModel.size_bytes)})`
-                    : "尚未检测到本地语音权重"}
+                    : "还没找到模型"}
                 </div>
               </div>
               {models.length > 0 ? (
@@ -393,39 +435,39 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="font-mono text-[11px] text-zinc-500">
-                {models.length > 0 ? `已检测到 ${models.length} 个模型` : "前往引擎页配置路径"}
+                {models.length > 0 ? `找到 ${models.length} 个模型` : "去选目录"}
               </span>
               <button
                 type="button"
                 onClick={() => onNavigate("engines")}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.1] text-[11px] text-zinc-200 transition-colors"
               >
-                引擎配置
+                去看看
               </button>
             </div>
           </div>
 
-          {/* 3. 基础素材包 */}
+          {/* 3. 声音素材 */}
           <div className="rounded-xl bg-[#141417] border border-white/[0.07] p-4 flex flex-col justify-between gap-3">
             <div className="flex items-start justify-between">
               <div>
                 <div className="text-[13px] font-medium text-zinc-100">
-                  3. 基础素材包
+                  3. 声音素材
                 </div>
                 <div className="text-[11px] text-zinc-400 mt-0.5">
-                  音色 / 环境音效 (.mvpack)
+                  音色和环境音效
                 </div>
               </div>
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
             </div>
             <div className="font-mono text-[11px] text-zinc-500">
-              已挂载 {packCount} 个资源包
+              已装好 {packCount} 个
             </div>
           </div>
         </div>
       </section>
 
-      {/* 底部区：50% / 50% 快捷投放槽 + 已挂载资源统计 */}
+      {/* 底部区：拖入安装 + 本地素材概览 */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="rounded-xl bg-[#141417]/60 border border-dashed border-white/[0.12] p-5 flex items-center gap-4 hover:border-white/[0.22] transition-colors">
           <div className="w-10 h-10 rounded-lg bg-white/[0.04] border border-white/[0.06] flex items-center justify-center shrink-0">
@@ -433,12 +475,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </div>
           <div>
             <div className="text-[13px] font-medium text-zinc-200">
-              拖入任意资源包或模型
+              拖文件进来就能装
             </div>
             <div className="text-[11px] text-zinc-500 mt-0.5">
-              支持 <span className="font-mono">.mvpack</span> /{" "}
-              <span className="font-mono">.7z</span> /{" "}
-              <span className="font-mono">.zip</span>，全窗口任意处松手即归位
+              素材包、压缩包往窗口里一扔就行
             </div>
           </div>
         </div>
@@ -450,11 +490,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
             <div>
               <div className="text-[13px] font-medium text-zinc-200">
-                已挂载资源概览
+                本地素材
               </div>
               <div className="text-[11px] font-mono text-zinc-400 mt-0.5">
-                音色 24 · 音效 4轨 · ComfyUI{" "}
-                {comfyConnected ? "已连接" : "未连接"}
+                {voiceCount} 个音色 · 4轨音效 · 画图
+                {comfyConnected ? "已连上" : "未连"}
               </div>
             </div>
           </div>
@@ -468,6 +508,70 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </button>
         </div>
       </div>
+
+      {/* 二维码放大弹窗 */}
+      {qrZoomOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setQrZoomOpen(false)}
+        >
+          <div
+            className="w-full max-w-[320px] rounded-xl bg-[#141417] border border-white/[0.1] p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-[14px] font-medium text-zinc-100">
+                  手机端直连
+                </h3>
+                <p className="text-[11px] text-zinc-400 mt-0.5">
+                  局域网下手机扫码
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrZoomOpen(false)}
+                className="p-1 rounded text-zinc-400 hover:text-zinc-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div
+              data-keep-light="true"
+              className="aspect-square w-full rounded-xl bg-white p-3 flex items-center justify-center border border-zinc-200"
+            >
+              {qrDataUrl ? (
+                <img
+                  src={qrDataUrl}
+                  alt={`扫码连接 ${lanUrl}`}
+                  className="w-full h-full object-contain block"
+                />
+              ) : (
+                <QrCode className="w-24 h-24 text-zinc-900" />
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-md bg-[#09090B] border border-white/[0.06]">
+              <span className="font-mono text-[12px] text-zinc-200 truncate">
+                {lanUrl}
+              </span>
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="text-zinc-400 hover:text-zinc-100 transition-colors shrink-0"
+                title="复制地址"
+              >
+                {copied ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 热切换二次确认弹窗 */}
       {pendingModel && (

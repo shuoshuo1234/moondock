@@ -1,19 +1,23 @@
 import React from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { MoonDockMark, type MarkStatus } from "./MoonDockMark";
+import type { ResolvedTheme } from "../lib/themeStore";
 
 export type DropPhase = "none" | "window" | "target" | "docked";
 
 interface GlobalDropOverlayProps {
   phase: DropPhase;
   fileSummary?: string;
+  resolvedTheme?: ResolvedTheme;
 }
 
 export const GlobalDropOverlay: React.FC<GlobalDropOverlayProps> = ({
   phase,
   fileSummary,
+  resolvedTheme = "dark",
 }) => {
   const visible = phase !== "none";
+  const isLight = resolvedTheme === "light";
 
   const markStatus: MarkStatus =
     phase === "target"
@@ -35,6 +39,28 @@ export const GlobalDropOverlay: React.FC<GlobalDropOverlayProps> = ({
       : phase === "target"
       ? fileSummary || "自动识别 .mvpack / .7z / .zip / 模型目录"
       : "支持 .mvpack 资源包、运行环境包与声音大模型目录";
+
+  const borderColor =
+    phase === "target"
+      ? isLight
+        ? "rgba(24, 24, 27, 0.45)"
+        : "rgba(250, 250, 250, 0.42)"
+      : phase === "docked"
+      ? isLight
+        ? "rgba(5, 150, 105, 0.5)"
+        : "rgba(52, 211, 153, 0.45)"
+      : isLight
+      ? "rgba(24, 24, 27, 0.2)"
+      : "rgba(255, 255, 255, 0.14)";
+
+  const bgColor =
+    phase === "target"
+      ? isLight
+        ? "rgba(255, 255, 255, 0.92)"
+        : "rgba(255, 255, 255, 0.08)"
+      : isLight
+      ? "rgba(255, 255, 255, 0.78)"
+      : "rgba(20, 20, 23, 0.72)";
 
   return (
     <AnimatePresence>
@@ -60,16 +86,8 @@ export const GlobalDropOverlay: React.FC<GlobalDropOverlayProps> = ({
             <motion.div
               animate={{
                 scale: phase === "target" ? 1.08 : phase === "docked" ? 0.97 : 1,
-                borderColor:
-                  phase === "target"
-                    ? "rgba(250, 250, 250, 0.42)"
-                    : phase === "docked"
-                    ? "rgba(52, 211, 153, 0.45)"
-                    : "rgba(255, 255, 255, 0.14)",
-                backgroundColor:
-                  phase === "target"
-                    ? "rgba(255, 255, 255, 0.08)"
-                    : "rgba(20, 20, 23, 0.72)",
+                borderColor,
+                backgroundColor: bgColor,
               }}
               transition={{ type: "spring", stiffness: 320, damping: 24 }}
               className="w-40 h-40 rounded-full border border-dashed flex items-center justify-center shadow-2xl"

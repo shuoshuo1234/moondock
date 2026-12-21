@@ -1,11 +1,14 @@
 import React from "react";
-import { Minus, Square, X, Wifi } from "lucide-react";
+import { Minus, Square, X, Wifi, Sun, Moon, Monitor } from "lucide-react";
 import { MoonDockMark, type MarkStatus } from "./MoonDockMark";
+import type { ThemeMode } from "../lib/themeStore";
 
 interface TitleBarProps {
   markStatus: MarkStatus;
   lanReady: boolean;
   lanPort: number;
+  themeMode: ThemeMode;
+  onCycleTheme: () => void;
 }
 
 async function runWindowAction(action: "minimize" | "maximize" | "close") {
@@ -24,7 +27,16 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   markStatus,
   lanReady,
   lanPort,
+  themeMode,
+  onCycleTheme,
 }) => {
+  const themeTitle =
+    themeMode === "dark"
+      ? "当前：暗色（点击切为亮色）"
+      : themeMode === "light"
+      ? "当前：亮色（点击跟随系统）"
+      : "当前：跟随系统（点击切为暗色）";
+
   return (
     <header
       data-tauri-drag-region
@@ -50,7 +62,22 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <span>{lanReady ? `LAN :${lanPort}` : "LAN 待机"}</span>
         </div>
 
-        <div className="flex items-center ml-1">
+        <button
+          type="button"
+          onClick={onCycleTheme}
+          title={themeTitle}
+          className="w-7 h-7 flex items-center justify-center rounded text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors"
+        >
+          {themeMode === "light" ? (
+            <Sun className="w-3.5 h-3.5" />
+          ) : themeMode === "system" ? (
+            <Monitor className="w-3.5 h-3.5" />
+          ) : (
+            <Moon className="w-3.5 h-3.5" />
+          )}
+        </button>
+
+        <div className="flex items-center ml-0.5">
           <button
             type="button"
             onClick={() => void runWindowAction("minimize")}
@@ -71,7 +98,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             type="button"
             onClick={() => void runWindowAction("close")}
             title="关闭（最小化到托盘）"
-            className="w-8 h-7 flex items-center justify-center rounded text-zinc-400 hover:text-zinc-100 hover:bg-rose-500/80 transition-colors"
+            className="w-8 h-7 flex items-center justify-center rounded text-zinc-400 hover:text-white hover:bg-rose-500/80 transition-colors"
           >
             <X className="w-3.5 h-3.5" />
           </button>

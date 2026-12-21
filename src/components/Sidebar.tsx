@@ -2,30 +2,37 @@ import React from "react";
 import {
   LayoutDashboard,
   Images,
+  Volume2,
   Sparkles,
   Package,
   Cpu,
   Terminal,
   Settings,
-  SlidersHorizontal,
+  HeartHandshake,
 } from "lucide-react";
 import { cn } from "../lib/utils";
 
 export type NavTab =
   | "dashboard"
   | "gallery"
+  | "voice-studio"
   | "studio"
   | "packs"
   | "engines"
   | "console"
-  | "settings"
-  | "dev-logo";
+  | "support"
+  | "settings";
+
+export type UpdateBadgeState = "available" | "downloading" | "ready" | "error" | null;
 
 interface SidebarProps {
   activeTab: NavTab;
   onSelect: (tab: NavTab) => void;
   packCount: number;
   galleryCount: number;
+  voiceCount: number;
+  updateBadge?: UpdateBadgeState;
+  supportHasUnread?: boolean;
 }
 
 const PRIMARY_ITEMS: Array<{
@@ -34,6 +41,7 @@ const PRIMARY_ITEMS: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: "dashboard", label: "总览", icon: LayoutDashboard },
+  { id: "voice-studio", label: "声坊", icon: Volume2 },
   { id: "gallery", label: "图坊", icon: Images },
   { id: "studio", label: "生图台", icon: Sparkles },
   { id: "packs", label: "资源包", icon: Package },
@@ -46,7 +54,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelect,
   packCount,
   galleryCount,
+  voiceCount,
+  updateBadge = null,
+  supportHasUnread = false,
 }) => {
+  const settingsDotClass =
+    updateBadge === "ready"
+      ? "bg-emerald-400"
+      : updateBadge === "downloading"
+      ? "bg-sky-400 animate-pulse"
+      : updateBadge === "available"
+      ? "bg-amber-400"
+      : updateBadge === "error"
+      ? "bg-rose-400"
+      : "";
+
   return (
     <aside className="w-[208px] shrink-0 bg-[#111113] border-r border-white/[0.06] flex flex-col justify-between py-3 px-2.5 select-none">
       <div>
@@ -62,6 +84,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 ? packCount
                 : item.id === "gallery"
                 ? galleryCount
+                : item.id === "voice-studio"
+                ? voiceCount
                 : null;
             return (
               <button
@@ -100,44 +124,62 @@ export const Sidebar: React.FC<SidebarProps> = ({
           type="button"
           onClick={() => onSelect("settings")}
           className={cn(
-            "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-[13px] transition-colors",
+            "w-full flex items-center justify-between px-2.5 py-2 rounded-md text-[13px] transition-colors",
             activeTab === "settings"
               ? "bg-white/[0.08] text-zinc-50 font-medium"
               : "text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04]"
           )}
         >
-          <Settings
-            className={cn(
-              "w-4 h-4",
-              activeTab === "settings" ? "text-zinc-100" : "text-zinc-500"
-            )}
-          />
-          设置
+          <span className="flex items-center gap-2.5">
+            <Settings
+              className={cn(
+                "w-4 h-4",
+                activeTab === "settings" ? "text-zinc-100" : "text-zinc-500"
+              )}
+            />
+            设置
+          </span>
+          {updateBadge && (
+            <span
+              className={cn("w-2 h-2 rounded-full", settingsDotClass)}
+              title={
+                updateBadge === "ready"
+                  ? "更新已就绪，点击设置应用"
+                  : updateBadge === "downloading"
+                  ? "正在下载更新"
+                  : updateBadge === "available"
+                  ? "检测到新版本"
+                  : "更新异常"
+              }
+            />
+          )}
         </button>
 
-        {/* 后期定稿后移除此入口及 src/dev/logo-tuner 目录 */}
         <button
           type="button"
-          onClick={() => onSelect("dev-logo")}
+          onClick={() => onSelect("support")}
           className={cn(
             "w-full flex items-center justify-between px-2.5 py-2 rounded-md text-[13px] transition-colors",
-            activeTab === "dev-logo"
+            activeTab === "support"
               ? "bg-white/[0.08] text-zinc-50 font-medium"
               : "text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04]"
           )}
         >
           <span className="flex items-center gap-2.5">
-            <SlidersHorizontal
+            <HeartHandshake
               className={cn(
                 "w-4 h-4",
-                activeTab === "dev-logo" ? "text-zinc-100" : "text-zinc-500"
+                activeTab === "support" ? "text-zinc-100" : "text-zinc-500"
               )}
             />
-            标徽精调
+            支持与反馈
           </span>
-          <span className="px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] font-mono text-[10px] text-zinc-400">
-            DEV
-          </span>
+          {supportHasUnread && (
+            <span
+              className="w-2 h-2 rounded-full bg-emerald-400"
+              title="你的反馈有新回复"
+            />
+          )}
         </button>
       </div>
     </aside>

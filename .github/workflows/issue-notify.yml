@@ -1,0 +1,70 @@
+name: Feedback Issue Notify
+
+on:
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    # 避免作者自己回复触发重复推送
+    if: github.actor != github.repository_owner
+    steps:
+      - name: Send optional notification
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          ISSUE_NUM: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
+          ACTOR: ${{ github.actor }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
+          NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}
+          BARK_URL: ${{ secrets.BARK_URL }}
+        run: |
+          node -e '
+            const isComment = process.env.EVENT_NAME === "issue_comment";
+            const title = `[MoonDock ${isComment ? "反馈新回复" : "新反馈"}] #${process.env.ISSUE_NUM} ${process.env.ISSUE_TITLE}`;
+            const rawBody = (isComment ? process.env.COMMENT_BODY : process.env.ISSUE_BODY) || "";
+            const preview = rawBody.replace(/\r/g, "").slice(0, 260);
+            const text = `${title}\n来自: ${process.env.ACTOR}\n链接: ${process.env.ISSUE_URL}\n\n${preview}`;
+
+            async function run() {
+              let sent = false;
+              if (process.env.SERVERCHAN_SENDKEY) {
+                const url = `https://sctapi.ftqq.com/${process.env.SERVERCHAN_SENDKEY}.send`;
+                await fetch(url, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                  body: new URLSearchParams({ title, desp: text }),
+                });
+                sent = true;
+              }
+              if (process.env.NOTIFY_WEBHOOK_URL) {
+                // 兼容飞书 / 企微 / 钉钉通用文本 Webhook
+                await fetch(process.env.NOTIFY_WEBHOOK_URL, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    msg_type: "text",
+                    msgtype: "text",
+                    content: { text },
+                    text: { content: text },
+                  }),
+                });
+                sent = true;
+              }
+              if (process.env.BARK_URL) {
+                const base = process.env.BARK_URL.replace(/\/+$/, "");
+                await fetch(`${base}/${encodeURIComponent(title)}/${encodeURIComponent(preview)}?url=${encodeURIComponent(process.env.ISSUE_URL)}`);
+                sent = true;
+              }
+              if (!sent) {
+                console.log("No notification secrets configured; skipped cleanly.");
+              }
+            }
+            run().catch((e) => { console.error(e); process.exit(1); });
+          '

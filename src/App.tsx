@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TitleBar } from "./components/TitleBar";
-import { Sidebar, type NavTab } from "./components/Sidebar";
+import { Sidebar, type NavTab, type UpdateBadgeState } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { GlobalDropOverlay, type DropPhase } from "./components/GlobalDropOverlay";
 import type { MarkStatus } from "./components/MoonDockMark";
 import { DashboardPage } from "./pages/DashboardPage";
 import { GalleryPage, type GalleryCharacter } from "./pages/GalleryPage";
+import { VoiceStudioPage } from "./pages/VoiceStudioPage";
 import { StudioPage, type StudioDraftTransfer } from "./pages/StudioPage";
 import { PacksPage, type ResourcePack } from "./pages/PacksPage";
 import { EnginesPage } from "./pages/EnginesPage";
 import { ConsolePage, type LogEntry } from "./pages/ConsolePage";
-import { SettingsPage } from "./pages/SettingsPage";
-import { LogoTunerPage } from "./dev/logo-tuner/LogoTunerPage";
+import { SettingsPage, type SettingsSection } from "./pages/SettingsPage";
+import { SupportPage } from "./pages/SupportPage";
 import { cn } from "./lib/utils";
 import type {
   ServiceLogEvent,
@@ -19,6 +20,40 @@ import type {
   VoiceModelInfo,
   VoiceScanResult,
 } from "./lib/voiceService";
+import {
+  loadUpdateConfig,
+  saveUpdateConfig,
+  toRustUpdateConfig,
+  type ApplyUpdateResult,
+  type UpdateCheckResult,
+  type UpdateConfig,
+  type UpdateProgressEvent,
+  type UpdaterStateResponse,
+} from "./lib/updaterService";
+import {
+  mapLocalGalleryToUi,
+  saveChassisTags,
+  sidecarVoiceAvatarUrl,
+  type GalleryFolder,
+  type LocalGalleryResponse,
+  type LocalSceneAudiosResponse,
+  type LocalVoicesResponse,
+  type SceneAudioItem,
+  type VoiceItem,
+} from "./lib/dataHubService";
+import {
+  applyTheme,
+  loadThemeMode,
+  saveThemeMode,
+  type ResolvedTheme,
+  type ThemeMode,
+} from "./lib/themeStore";
+import {
+  FEEDBACK_REPO,
+  hasUnseenIssueUpdates,
+  loadTrackedIssueNumbers,
+  type GithubIssueSummary,
+} from "./lib/supportService";
 
 const INITIAL_PACKS: ResourcePack[] = [
   {
@@ -51,18 +86,8 @@ const INITIAL_PACKS: ResourcePack[] = [
     enabled: false,
     visibility: "public",
   },
-  {
-    pack_id: "ext-mature-pack-01",
-    name: "hidden-internal-name",
-    category: "extension",
-    version: "v1.2",
-    size: "128 MB",
-    enabled: true,
-    visibility: "hidden",
-  },
 ];
 
-const INITIAL_FOLDERS = ["个人收藏", "番薯采集", "原创角色"];
 const VOICE_ROOT_STORAGE_KEY = "moondock.voice.rootDir.v1";
 const SIDECAR_PORT = 7881;
 
@@ -109,6 +134,25 @@ export function App() {
   const [voiceScan, setVoiceScan] = useState<VoiceScanResult | null>(null);
   const [scanningVoiceModels, setScanningVoiceModels] = useState(false);
   const [packs, setPacks] = useState<ResourcePack[]>(INITIAL_PACKS);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => loadThemeMode());
+  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
+    applyTheme(loadThemeMode())
+  );
+
+  // 分层增量更新状态
+  const [updateConfig, setUpdateConfig] = useState<UpdateConfig>(() => loadUpdateConfig());
+  const [updaterState, setUpdaterState] = useState<UpdaterStateResponse | null>(null);
+  const [updateCheck, setUpdateCheck] = useState<UpdateCheckResult | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
+  const [updateBusy, setUpdateBusy] = useState<
+    "idle" | "checking" | "staging" | "applying" | "rolling_back"
+  >("idle");
+  const [updateNotice, setUpdateNotice] = useState<{
+    type: "info" | "success" | "error";
+    text: string;
+  } | null>(null);
+  const startupCheckedRef = useRef(false);
 
   const [logs, setLogs] = useState<LogEntry[]>(() => [
     {
@@ -120,9 +164,20 @@ export function App() {
     },
   ]);
 
-  // 图坊与生图台共享状态
-  const [galleryFolders, setGalleryFolders] = useState<string[]>(INITIAL_FOLDERS);
+  // 图坊、声坊与生图台共享真实数据（离线直读 Rust / 在线 :7881）
+  const [galleryFolders, setGalleryFolders] = useState<GalleryFolder[]>([]);
   const [galleryItems, setGalleryItems] = useState<GalleryCharacter[]>([]);
+  const [galleryLoading, setGalleryLoading] = useState(false);
+  const [galleryError, setGalleryError] = useState("");
+  const [voices, setVoices] = useState<VoiceItem[]>([]);
+  const [voiceTagCounts, setVoiceTagCounts] = useState<Record<string, number>>({});
+  const [sceneAudios, setSceneAudios] = useState<SceneAudioItem[]>([]);
+  const [sceneTrackCounts, setSceneTrackCounts] = useState<Record<string, number>>({});
+  const [extAudioPresent, setExtAudioPresent] = useState(false);
+  const [extAudioEnabled, setExtAudioEnabled] = useState(false);
+  const [voiceHubLoading, setVoiceHubLoading] = useState(false);
+  const [voiceHubError, setVoiceHubError] = useState("");
+  const [supportIssues, setSupportIssues] = useState<GithubIssueSummary[]>([]);
   const [studioTransfer, setStudioTransfer] = useState<StudioDraftTransfer | null>(null);
 
   const [dropPhase, setDropPhase] = useState<DropPhase>("none");
@@ -199,9 +254,10 @@ export function App() {
     }
   }, []);
 
-  // 启动时初始化状态、获取 LAN IP、扫描模型并订阅 Rust 实时日志流
+  // 启动时初始化状态、获取 LAN IP、扫描模型并订阅 Rust 实时日志流与更新进度流
   useEffect(() => {
     let unlistenLogs: (() => void) | null = null;
+    let unlistenUpdate: (() => void) | null = null;
     let disposed = false;
 
     void (async () => {
@@ -232,6 +288,22 @@ export function App() {
       } catch {
         // ignore in browser preview
       }
+
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        const unlisten = await listen<UpdateProgressEvent>("update-progress", (event) => {
+          if (!disposed && event.payload) {
+            setUpdateProgress(event.payload);
+          }
+        });
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenUpdate = unlisten;
+        }
+      } catch {
+        // ignore in browser preview
+      }
     })();
 
     void syncServiceStatus();
@@ -245,8 +317,338 @@ export function App() {
       disposed = true;
       window.clearInterval(pollTimer);
       if (unlistenLogs) unlistenLogs();
+      if (unlistenUpdate) unlistenUpdate();
     };
   }, [appendLog, syncServiceStatus, refreshVoiceModels]);
+
+  // 同步本地更新状态并在启动 4 秒后静默检查一次更新
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const stateRes = await invoke<UpdaterStateResponse>("get_updater_state", {
+          rootDir: voiceRootDir,
+        });
+        if (!cancelled) setUpdaterState(stateRes);
+      } catch {
+        // ignore in browser preview
+      }
+    })();
+
+    if (startupCheckedRef.current || !updateConfig.auto_check_on_startup) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const timer = window.setTimeout(() => {
+      if (cancelled || startupCheckedRef.current) return;
+      startupCheckedRef.current = true;
+      void (async () => {
+        try {
+          const { invoke } = await import("@tauri-apps/api/core");
+          const res = await invoke<UpdateCheckResult>("check_for_updates", {
+            rootDir: voiceRootDir,
+            config: toRustUpdateConfig(updateConfig),
+          });
+          if (!cancelled) {
+            setUpdateCheck(res);
+            if (res.diffs.length > 0 || res.shell_update_available) {
+              appendLog(
+                "tts",
+                "info",
+                `[updater] 检测到可用更新：差异文件 ${res.diffs.length} 项${
+                  res.shell_update_available && res.shell_latest
+                    ? `，桌面壳新版 v${res.shell_latest}`
+                    : ""
+                }`
+              );
+            }
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          appendLog("tts", "warn", `[updater] 启动静默检查未完成（不影响使用）: ${msg}`);
+        }
+      })();
+    }, 4000);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [voiceRootDir, updateConfig, appendLog]);
+
+  const handleSaveUpdateConfig = (cfg: UpdateConfig) => {
+    setUpdateConfig(cfg);
+    saveUpdateConfig(cfg);
+    appendLog("tts", "info", `[updater] 已保存更新与加速配置（镜像源 ${cfg.mirror_prefixes.length} 个）`);
+  };
+
+  const handleCheckUpdates = async () => {
+    if (updateBusy !== "idle") return;
+    setUpdateBusy("checking");
+    setUpdateNotice(null);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<UpdateCheckResult>("check_for_updates", {
+        rootDir: voiceRootDir,
+        config: toRustUpdateConfig(updateConfig),
+      });
+      setUpdateCheck(res);
+      const stateRes = await invoke<UpdaterStateResponse>("get_updater_state", {
+        rootDir: voiceRootDir,
+      });
+      setUpdaterState(stateRes);
+      if (res.diffs.length === 0 && !res.shell_update_available) {
+        setUpdateNotice({ type: "success", text: "当前所有分层均已与远端清单一致，无需更新" });
+      } else {
+        setUpdateNotice({
+          type: "info",
+          text: `发现 ${res.diffs.length} 个待更新文件${
+            res.shell_update_available && res.shell_latest
+              ? `，桌面壳亦有新版 v${res.shell_latest}`
+              : ""
+          }（跳过 ${res.unchanged_count} 个未改动文件）`,
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setUpdateNotice({ type: "error", text: `检查更新失败：${msg}` });
+      appendLog("tts", "error", `[updater] 检查更新失败: ${msg}`);
+    } finally {
+      setUpdateBusy("idle");
+    }
+  };
+
+  const handleStageUpdates = async () => {
+    if (updateBusy !== "idle" || !updateCheck) return;
+    setUpdateBusy("staging");
+    setUpdateNotice(null);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const stateRes = await invoke<UpdaterStateResponse>("stage_updates", {
+        rootDir: voiceRootDir,
+        config: toRustUpdateConfig(updateConfig),
+        manifest: updateCheck.manifest,
+      });
+      setUpdaterState(stateRes);
+      setUpdateNotice({
+        type: "success",
+        text: "更新文件已下载至暂存区并通过 SHA256 校验，可随时应用",
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setUpdateNotice({ type: "error", text: `下载暂存失败：${msg}` });
+      appendLog("tts", "error", `[updater] 下载暂存失败: ${msg}`);
+    } finally {
+      setUpdateBusy("idle");
+    }
+  };
+
+  const handleApplyUpdate = async () => {
+    if (updateBusy !== "idle") return;
+    setUpdateBusy("applying");
+    setUpdateNotice(null);
+    busyOpRef.current = true;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<ApplyUpdateResult>("apply_staged_update", {
+        rootDir: voiceRootDir,
+        lanMode,
+      });
+      setUpdaterState(res.state);
+      setUpdateNotice({
+        type: res.success ? "success" : "error",
+        text: res.message,
+      });
+      if (res.success) {
+        setUpdateCheck(null);
+      }
+      void syncServiceStatus();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setUpdateNotice({ type: "error", text: `应用更新失败：${msg}` });
+      appendLog("tts", "error", `[updater] 应用更新失败: ${msg}`);
+    } finally {
+      busyOpRef.current = false;
+      setUpdateBusy("idle");
+    }
+  };
+
+  const handleRollbackUpdate = async () => {
+    if (updateBusy !== "idle") return;
+    setUpdateBusy("rolling_back");
+    setUpdateNotice(null);
+    busyOpRef.current = true;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<ApplyUpdateResult>("rollback_last_update", {
+        rootDir: voiceRootDir,
+        lanMode,
+      });
+      setUpdaterState(res.state);
+      setUpdateNotice({
+        type: res.success ? "success" : "error",
+        text: res.message,
+      });
+      void syncServiceStatus();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setUpdateNotice({ type: "error", text: `回滚失败：${msg}` });
+      appendLog("tts", "error", `[updater] 回滚失败: ${msg}`);
+    } finally {
+      busyOpRef.current = false;
+      setUpdateBusy("idle");
+    }
+  };
+
+  const handleClearUpdateCache = async () => {
+    if (updateBusy !== "idle") return;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const stateRes = await invoke<UpdaterStateResponse>("clear_update_cache", {
+        rootDir: voiceRootDir,
+      });
+      setUpdaterState(stateRes);
+      setUpdateNotice({ type: "info", text: "已清理暂存下载缓存" });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setUpdateNotice({ type: "error", text: `清理缓存失败：${msg}` });
+    }
+  };
+
+  // 应用并监听系统外观主题切换
+  useEffect(() => {
+    setResolvedTheme(applyTheme(themeMode));
+    saveThemeMode(themeMode);
+    if (themeMode !== "system" || typeof window === "undefined" || !window.matchMedia) {
+      return;
+    }
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    const onChange = () => setResolvedTheme(applyTheme("system"));
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [themeMode]);
+
+  const handleCycleTheme = () => {
+    setThemeMode((prev) =>
+      prev === "dark" ? "light" : prev === "light" ? "system" : "dark"
+    );
+  };
+
+  const sidecarUrl = `http://127.0.0.1:${SIDECAR_PORT}`;
+
+  const refreshGalleryData = useCallback(async () => {
+    const targetDir = voiceRootDir.trim();
+    if (!targetDir) return;
+    setGalleryLoading(true);
+    setGalleryError("");
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<LocalGalleryResponse>("load_local_gallery", {
+        rootDir: targetDir,
+      });
+      if (res.error && !res.exists) {
+        setGalleryError(res.error);
+        setGalleryFolders([]);
+        setGalleryItems([]);
+      } else {
+        setGalleryFolders(res.folders);
+        setGalleryItems(
+          mapLocalGalleryToUi(res, serviceStatus.sidecar_running, sidecarUrl)
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setGalleryError(`仅在桌面端支持直读本地立绘库（${msg}）`);
+    } finally {
+      setGalleryLoading(false);
+    }
+  }, [voiceRootDir, serviceStatus.sidecar_running, sidecarUrl]);
+
+  const refreshVoiceHubData = useCallback(async () => {
+    const targetDir = voiceRootDir.trim();
+    if (!targetDir) return;
+    setVoiceHubLoading(true);
+    setVoiceHubError("");
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const [vRes, sRes] = await Promise.all([
+        invoke<LocalVoicesResponse>("load_local_voices", { rootDir: targetDir }),
+        invoke<LocalSceneAudiosResponse>("load_local_scene_audios", {
+          rootDir: targetDir,
+        }),
+      ]);
+      const errs: string[] = [];
+      if (vRes.error && !vRes.exists) {
+        errs.push(vRes.error);
+        setVoices([]);
+        setVoiceTagCounts({});
+      } else {
+        setVoices(
+          vRes.voices.map((v) => ({
+            ...v,
+            avatar_http_url:
+              serviceStatus.sidecar_running && v.has_avatar
+                ? sidecarVoiceAvatarUrl(sidecarUrl, v.filename)
+                : undefined,
+          }))
+        );
+        setVoiceTagCounts(vRes.tag_counts || {});
+      }
+      if (sRes.error && !sRes.exists) {
+        errs.push(sRes.error);
+        setSceneAudios([]);
+        setSceneTrackCounts({});
+        setExtAudioPresent(false);
+        setExtAudioEnabled(false);
+      } else {
+        setSceneAudios(sRes.items);
+        setSceneTrackCounts(sRes.track_counts || {});
+        setExtAudioPresent(Boolean(sRes.ext_audio_present));
+        setExtAudioEnabled(Boolean(sRes.ext_audio_enabled));
+      }
+      setVoiceHubError(errs.join("；"));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setVoiceHubError(`仅在桌面端支持直读本地音色与音效库（${msg}）`);
+    } finally {
+      setVoiceHubLoading(false);
+    }
+  }, [voiceRootDir, serviceStatus.sidecar_running, sidecarUrl]);
+
+  useEffect(() => {
+    void refreshGalleryData();
+    void refreshVoiceHubData();
+  }, [refreshGalleryData, refreshVoiceHubData]);
+
+  // 启动 6 秒后静默检查一次已提交反馈是否有新回复（仅在本地有追踪记录或已登录时）
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const { invoke } = await import("@tauri-apps/api/core");
+          const sess = await invoke<{ logged_in: boolean }>("github_load_session");
+          const tracked = loadTrackedIssueNumbers();
+          if (!sess?.logged_in && tracked.length === 0) return;
+          const list = await invoke<GithubIssueSummary[]>("github_list_my_issues", {
+            repo: FEEDBACK_REPO,
+            trackedNumbers: tracked,
+            proxyUrl: updateConfig.proxy_url.trim() || null,
+          });
+          if (!cancelled) setSupportIssues(list);
+        } catch {
+          // 静默忽略网络不通，不打扰使用
+        }
+      })();
+    }, 6000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [updateConfig.proxy_url]);
 
   const handleVoiceRootDirChange = (dir: string) => {
     setVoiceRootDir(dir);
@@ -453,66 +855,103 @@ export function App() {
     return invoke<string>("allow_firewall", { rootDir: voiceRootDir });
   };
 
+  const handleToggleExtAudio = useCallback(
+    async (nextEnabled: boolean) => {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const saved = await invoke<boolean>("set_ext_audio_enabled", {
+          rootDir: voiceRootDir,
+          enabled: nextEnabled,
+        });
+        setExtAudioEnabled(Boolean(saved));
+        appendLog(
+          "tts",
+          "info",
+          `扩展音效包状态已更新：${saved ? "已启用" : "已停用"}`
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        appendLog("tts", "error", `切换扩展音效包失败: ${msg}`);
+      }
+    },
+    [voiceRootDir, appendLog]
+  );
+
+  const visiblePacks: ResourcePack[] = extAudioPresent
+    ? [
+        ...packs,
+        {
+          pack_id: "ext-audio-pack",
+          name: "hidden-internal-name",
+          category: "extension",
+          version: "v1.0",
+          size: "—",
+          enabled: extAudioEnabled,
+          visibility: "hidden",
+        },
+      ]
+    : packs;
+
   const handleTogglePack = (packId: string) => {
+    if (packId === "ext-audio-pack") {
+      void handleToggleExtAudio(!extAudioEnabled);
+      return;
+    }
     setPacks((prev) =>
       prev.map((p) => (p.pack_id === packId ? { ...p, enabled: !p.enabled } : p))
     );
   };
 
   const handleRemovePack = (packId: string) => {
+    if (packId === "ext-audio-pack") return;
     setPacks((prev) => prev.filter((p) => p.pack_id !== packId));
   };
 
-  const handleAddGalleryFolder = (name: string) => {
-    setGalleryFolders((prev) => (prev.includes(name) ? prev : [...prev, name]));
-  };
-
-  const handleSaveFromStudioToGallery = (payload: {
+  const handleSaveFromStudioToGallery = async (payload: {
     folderName: string;
     charName: string;
     imageUrl: string;
     chassisTags: string[];
-  }) => {
-    handleAddGalleryFolder(payload.folderName);
-    setGalleryItems((prev) => {
-      const existing = prev.find(
-        (i) =>
-          i.folder_name === payload.folderName && i.char_name === payload.charName
+  }): Promise<boolean> => {
+    if (!serviceStatus.sidecar_running) {
+      appendLog(
+        "tts",
+        "warn",
+        `[图坊] 保存「${payload.charName}」失败：请先在「总览」启动侧车网关 (:7881)`
       );
-      const newMedia = {
-        id: `stand-${Date.now()}`,
-        kind: "stand" as const,
-        url: payload.imageUrl,
-        active: true,
-      };
-      if (existing) {
-        return prev.map((i) =>
-          i.char_key === existing.char_key
-            ? {
-                ...i,
-                cover_url: payload.imageUrl,
-                chassisTags:
-                  payload.chassisTags.length > 0
-                    ? payload.chassisTags
-                    : i.chassisTags,
-                media: [newMedia, ...i.media.map((m) => ({ ...m, active: false }))],
-              }
-            : i
+      return false;
+    }
+    try {
+      const res = await fetch(`${sidecarUrl}/library/items/save`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          folder_name: payload.folderName,
+          char_name: payload.charName,
+          image_b64: payload.imageUrl,
+          normalize_3_4: true,
+          auto_matting: true,
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(await res.text().catch(() => `HTTP ${res.status}`));
+      }
+      const saved = (await res.json()) as { folder_name?: string; char_key?: string };
+      if (saved?.char_key && payload.chassisTags.length > 0) {
+        saveChassisTags(
+          saved.folder_name || payload.folderName,
+          saved.char_key,
+          payload.chassisTags
         );
       }
-      return [
-        {
-          char_key: `studio-${Date.now()}`,
-          char_name: payload.charName,
-          folder_name: payload.folderName,
-          source: "personal",
-          cover_url: payload.imageUrl,
-          media: [newMedia],
-          chassisTags: payload.chassisTags,
-        },
-        ...prev,
-      ];
-    });
+      appendLog("tts", "info", `[图坊] 已存入「${payload.folderName} / ${payload.charName}」`);
+      await refreshGalleryData();
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      appendLog("tts", "error", `[图坊] 存入失败: ${msg}`);
+      return false;
+    }
   };
 
   const titleMarkStatus: MarkStatus =
@@ -530,6 +969,49 @@ export function App() {
 
   const isOverlayActive = dropPhase !== "none";
 
+  const hasPendingUpdate = Boolean(updaterState?.state.pending_update);
+  const hasAvailableUpdate = Boolean(
+    updateCheck && (updateCheck.diffs.length > 0 || updateCheck.shell_update_available)
+  );
+  const updateBadge: UpdateBadgeState =
+    updateBusy === "staging"
+      ? "downloading"
+      : hasPendingUpdate
+      ? "ready"
+      : updateNotice?.type === "error"
+      ? "error"
+      : hasAvailableUpdate
+      ? "available"
+      : null;
+
+  const updatePct =
+    updateProgress && updateProgress.overall_total_bytes > 0
+      ? Math.min(
+          100,
+          Math.round(
+            (updateProgress.overall_downloaded_bytes /
+              updateProgress.overall_total_bytes) *
+              100
+          )
+        )
+      : null;
+
+  const updateStatusLabel =
+    updateBusy === "staging"
+      ? updatePct !== null
+        ? `更新下载中 ${updatePct}%`
+        : "更新下载中..."
+      : hasPendingUpdate
+      ? "更新就绪 · 点击应用"
+      : hasAvailableUpdate
+      ? "发现新版本"
+      : "";
+
+  const handleOpenUpdates = () => {
+    setSettingsSection("updates");
+    setActiveTab("settings");
+  };
+
   return (
     <div className="h-screen w-screen relative bg-[#09090B] text-[#FAFAFA] overflow-hidden">
       <div
@@ -542,18 +1024,30 @@ export function App() {
           markStatus={titleMarkStatus}
           lanReady={ttsState === "running"}
           lanPort={SIDECAR_PORT}
+          themeMode={themeMode}
+          onCycleTheme={handleCycleTheme}
         />
 
         <div className="flex-1 min-h-0 flex">
           <Sidebar
             activeTab={activeTab}
             onSelect={setActiveTab}
-            packCount={packs.length}
+            packCount={visiblePacks.length}
             galleryCount={galleryItems.length}
+            voiceCount={voices.length}
+            updateBadge={updateBadge}
+            supportHasUnread={
+              activeTab !== "support" && hasUnseenIssueUpdates(supportIssues)
+            }
           />
 
           <main className="flex-1 min-w-0 overflow-y-auto px-7 py-6">
-            <div className="max-w-[960px] mx-auto h-full">
+            <div
+              className={cn(
+                "mx-auto h-full",
+                activeTab === "gallery" ? "max-w-[1440px]" : "max-w-[960px]"
+              )}
+            >
               {activeTab === "dashboard" && (
                 <DashboardPage
                   ttsState={ttsState}
@@ -568,46 +1062,63 @@ export function App() {
                   onAllowFirewall={handleAllowFirewall}
                   onToggleTts={() => void handleToggleTts()}
                   onNavigate={setActiveTab}
-                  packCount={packs.length}
+                  packCount={visiblePacks.length}
+                  voiceCount={voices.length}
                   comfyConnected={comfyConnected}
+                />
+              )}
+              {activeTab === "voice-studio" && (
+                <VoiceStudioPage
+                  rootDir={voiceRootDir}
+                  sidecarUrl={sidecarUrl}
+                  sidecarOnline={serviceStatus.sidecar_running}
+                  backendOnline={serviceStatus.backend_running}
+                  voices={voices}
+                  voiceTagCounts={voiceTagCounts}
+                  sceneAudios={sceneAudios}
+                  sceneTrackCounts={sceneTrackCounts}
+                  extAudioPresent={extAudioPresent}
+                  extAudioEnabled={extAudioEnabled}
+                  onToggleExtAudio={handleToggleExtAudio}
+                  loading={voiceHubLoading}
+                  error={voiceHubError}
+                  onRefresh={refreshVoiceHubData}
+                  onAppendLog={appendLog}
                 />
               )}
               {activeTab === "gallery" && (
                 <GalleryPage
+                  rootDir={voiceRootDir}
+                  sidecarUrl={sidecarUrl}
+                  sidecarOnline={serviceStatus.sidecar_running}
                   items={galleryItems}
                   folders={galleryFolders}
-                  onAddFolder={handleAddGalleryFolder}
-                  onAddItem={(item) => setGalleryItems((prev) => [item, ...prev])}
-                  onUpdateItem={(updated) =>
-                    setGalleryItems((prev) =>
-                      prev.map((i) =>
-                        i.char_key === updated.char_key ? updated : i
-                      )
-                    )
-                  }
-                  onDeleteItem={(key) =>
-                    setGalleryItems((prev) =>
-                      prev.filter((i) => i.char_key !== key)
-                    )
-                  }
+                  loading={galleryLoading}
+                  error={galleryError}
+                  onRefresh={refreshGalleryData}
                   onSendToStudio={(payload) => {
                     setStudioTransfer({ ...payload, stamp: Date.now() });
                     setActiveTab("studio");
                   }}
+                  onAppendLog={appendLog}
                 />
               )}
               <div className={activeTab === "studio" ? "h-full" : "hidden"}>
                 <StudioPage
                   comfyUrl={comfyUrl}
-                  sidecarUrl={`http://127.0.0.1:${SIDECAR_PORT}`}
-                  folders={galleryFolders}
+                  sidecarUrl={sidecarUrl}
+                  folders={
+                    galleryFolders.length > 0
+                      ? galleryFolders.map((f) => f.name)
+                      : ["自定义"]
+                  }
                   transfer={studioTransfer}
                   onSaveToGallery={handleSaveFromStudioToGallery}
                 />
               </div>
               {activeTab === "packs" && (
                 <PacksPage
-                  packs={packs}
+                  packs={visiblePacks}
                   onTogglePack={handleTogglePack}
                   onRemovePack={handleRemovePack}
                 />
@@ -627,8 +1138,44 @@ export function App() {
               {activeTab === "console" && (
                 <ConsolePage logs={logs} onClearLogs={() => setLogs([])} />
               )}
-              {activeTab === "settings" && <SettingsPage />}
-              {activeTab === "dev-logo" && <LogoTunerPage />}
+              {activeTab === "support" && (
+                <SupportPage
+                  appVersion={updaterState?.shell_version || "0.1.0"}
+                  backendRunning={serviceStatus.backend_running}
+                  sidecarRunning={serviceStatus.sidecar_running}
+                  comfyConnected={comfyConnected}
+                  activeModelName={
+                    voiceScan?.models.find((m) => m.active)?.name || ""
+                  }
+                  recentLogs={logs}
+                  updateConfig={updateConfig}
+                  issues={supportIssues}
+                  onIssuesChange={setSupportIssues}
+                  onAppendLog={appendLog}
+                />
+              )}
+              {activeTab === "settings" && (
+                <SettingsPage
+                  section={settingsSection}
+                  onSectionChange={setSettingsSection}
+                  themeMode={themeMode}
+                  onThemeModeChange={setThemeMode}
+                  voiceRootDir={voiceRootDir}
+                  ttsRunning={ttsState === "running"}
+                  updateConfig={updateConfig}
+                  onSaveUpdateConfig={handleSaveUpdateConfig}
+                  updaterState={updaterState}
+                  updateCheck={updateCheck}
+                  updateProgress={updateProgress}
+                  updateBusy={updateBusy}
+                  updateNotice={updateNotice}
+                  onCheckUpdates={() => void handleCheckUpdates()}
+                  onStageUpdates={() => void handleStageUpdates()}
+                  onApplyUpdate={() => void handleApplyUpdate()}
+                  onRollbackUpdate={() => void handleRollbackUpdate()}
+                  onClearUpdateCache={() => void handleClearUpdateCache()}
+                />
+              )}
             </div>
           </main>
         </div>
@@ -637,10 +1184,18 @@ export function App() {
           ttsState={ttsState}
           ttsPort={SIDECAR_PORT}
           comfyConnected={comfyConnected}
+          appVersion={updaterState?.shell_version || "0.1.0"}
+          updateBadge={updateBadge}
+          updateStatusLabel={updateStatusLabel}
+          onOpenUpdates={handleOpenUpdates}
         />
       </div>
 
-      <GlobalDropOverlay phase={dropPhase} fileSummary={dropFileSummary} />
+      <GlobalDropOverlay
+        phase={dropPhase}
+        fileSummary={dropFileSummary}
+        resolvedTheme={resolvedTheme}
+      />
     </div>
   );
 }

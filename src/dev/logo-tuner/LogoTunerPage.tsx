@@ -18,7 +18,11 @@ const STATUS_OPTIONS: Array<{ id: MarkStatus; label: string; desc: string }> = [
   { id: "docked", label: "方案 5 · 磁吸落位", desc: "松手弹簧回弹" },
 ];
 
-export const LogoTunerPage: React.FC = () => {
+interface LogoTunerPageProps {
+  embedded?: boolean;
+}
+
+export const LogoTunerPage: React.FC<LogoTunerPageProps> = ({ embedded = false }) => {
   const [draft, setDraft] = useState<LogoConfig>(() => loadLogoConfig());
   const [previewStatus, setPreviewStatus] = useState<MarkStatus>("idle");
   const [savedToast, setSavedToast] = useState(false);
@@ -79,9 +83,13 @@ export const LogoTunerPage: React.FC = () => {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <h1 className="text-[18px] font-semibold tracking-tight text-zinc-50">
-            标徽精调
-          </h1>
+          {embedded ? (
+            <h2 className="text-[14px] font-medium text-zinc-100">标徽精调</h2>
+          ) : (
+            <h1 className="text-[18px] font-semibold tracking-tight text-zinc-50">
+              标徽精调
+            </h1>
+          )}
           <span className="px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] font-mono text-[10px] text-zinc-400">
             DEV · 01 号圆润矢量
           </span>

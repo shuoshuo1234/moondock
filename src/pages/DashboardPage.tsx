@@ -1,0 +1,515 @@
+import React, { useState } from "react";
+import {
+  Play,
+  Square,
+  Copy,
+  Check,
+  ShieldCheck,
+  Upload,
+  ArrowUpRight,
+  CheckCircle2,
+  Package,
+  QrCode,
+  RefreshCw,
+  AlertTriangle,
+  Loader2,
+} from "lucide-react";
+import { MoonDockMark, type MarkStatus } from "../components/MoonDockMark";
+import type { NavTab } from "../components/Sidebar";
+import {
+  formatBytes,
+  type ServiceStatusResult,
+  type VoiceModelInfo,
+  type VoiceScanResult,
+} from "../lib/voiceService";
+
+interface DashboardPageProps {
+  ttsState: "stopped" | "starting" | "running";
+  serviceStatus: ServiceStatusResult;
+  serviceError: string;
+  lanIp: string;
+  sidecarPort: number;
+  voiceScan: VoiceScanResult | null;
+  scanningVoiceModels: boolean;
+  onRefreshVoiceModels: () => void;
+  onSelectVoiceModel: (model: VoiceModelInfo, hotRestart: boolean) => Promise<void>;
+  onAllowFirewall: () => Promise<string>;
+  onToggleTts: () => void;
+  onNavigate: (tab: NavTab) => void;
+  packCount: number;
+  comfyConnected: boolean;
+}
+
+export const DashboardPage: React.FC<DashboardPageProps> = ({
+  ttsState,
+  serviceStatus,
+  serviceError,
+  lanIp,
+  sidecarPort,
+  voiceScan,
+  scanningVoiceModels,
+  onRefreshVoiceModels,
+  onSelectVoiceModel,
+  onAllowFirewall,
+  onToggleTts,
+  onNavigate,
+  packCount,
+  comfyConnected,
+}) => {
+  const [copied, setCopied] = useState(false);
+  const [firewallBusy, setFirewallBusy] = useState(false);
+  const [firewallNotice, setFirewallNotice] = useState<string>("");
+  const [pendingModel, setPendingModel] = useState<VoiceModelInfo | null>(null);
+  const [switchingModel, setSwitchingModel] = useState(false);
+
+  const lanUrl = `http://${lanIp}:${sidecarPort}`;
+  const models = voiceScan?.models ?? [];
+  const activeModel = models.find((m) => m.active) ?? null;
+
+  const markStatus: MarkStatus =
+    ttsState === "starting"
+      ? "loading"
+      : ttsState === "running"
+      ? "running"
+      : "idle";
+
+  const handleCopy = () => {
+    void navigator.clipboard?.writeText(lanUrl);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1600);
+  };
+
+  const handleFirewallClick = async () => {
+    if (firewallBusy) return;
+    setFirewallBusy(true);
+    setFirewallNotice("");
+    try {
+      const msg = await onAllowFirewall();
+      setFirewallNotice(msg);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setFirewallNotice(msg);
+    } finally {
+      setFirewallBusy(false);
+    }
+  };
+
+  const handleModelSelectChange = (relPath: string) => {
+    const target = models.find((m) => m.rel_path === relPath);
+    if (!target || target.active || switchingModel || ttsState === "starting") {
+      return;
+    }
+    if (ttsState === "running") {
+      setPendingModel(target);
+      return;
+    }
+    setSwitchingModel(true);
+    void onSelectVoiceModel(target, false)
+      .catch(() => {})
+      .finally(() => setSwitchingModel(false));
+  };
+
+  const handleConfirmHotSwitch = async () => {
+    if (!pendingModel) return;
+    const target = pendingModel;
+    setPendingModel(null);
+    setSwitchingModel(true);
+    try {
+      await onSelectVoiceModel(target, true);
+    } catch {
+      // 错误已在 App 层写入日志与 serviceError
+    } finally {
+      setSwitchingModel(false);
+    }
+  };
+
+  const readySteps = 1 + (models.length > 0 ? 1 : 0) + (packCount > 0 ? 1 : 0);
+
+  return (
+    <div className="space-y-5">
+      {/* 页面抬头 */}
+      <div className="flex items-center justify-between">
+        <h1 className="text-[18px] font-semibold tracking-tight text-zinc-50">
+          总览
+        </h1>
+      </div>
+
+      {/* 顶部区：65% / 35% 核心控制条 */}
+      <div className="grid grid-cols-12 gap-4">
+        {/* 左 65% (col-span-8)：Breeze TTS 2 主引擎卡片 */}
+        <section className="col-span-12 lg:col-span-8 rounded-xl bg-[#141417] border border-white/[0.07] p-5 flex flex-col justify-between gap-4">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-center gap-4">
+              <div className="w-12 h-12 rounded-xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center shrink-0">
+                <MoonDockMark
+                  size={28}
+                  status={markStatus}
+                  className="text-zinc-50"
+                />
+              </div>
+              <div>
+                <div className="flex items-center gap-2.5">
+                  <h2 className="text-[15px] font-medium text-zinc-50">
+                    Breeze TTS 2
+                  </h2>
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-white/[0.05] border border-white/[0.06] font-mono text-[11px] text-zinc-300">
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        ttsState === "running"
+                          ? "bg-emerald-400"
+                          : ttsState === "starting"
+                          ? "bg-amber-400 animate-pulse"
+                          : "bg-zinc-600"
+                      }`}
+                    />
+                    {ttsState === "running"
+                      ? "运行中"
+                      : ttsState === "starting"
+                      ? "处理中"
+                      : "已停止"}
+                  </span>
+                </div>
+                <p className="mt-1 text-[12px] text-zinc-400 font-mono">
+                  侧车 :{sidecarPort} · 推理 :{serviceStatus.backend_port} · 4轨环境音混音
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onToggleTts}
+              disabled={ttsState === "starting" || switchingModel}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[13px] font-medium transition-colors shrink-0 ${
+                ttsState === "running"
+                  ? "bg-white/[0.08] text-zinc-100 hover:bg-white/[0.12] border border-white/[0.08]"
+                  : "bg-zinc-50 text-zinc-950 hover:bg-zinc-200 disabled:opacity-60"
+              }`}
+            >
+              {ttsState === "running" ? (
+                <>
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  停止服务
+                </>
+              ) : ttsState === "starting" ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  处理中...
+                </>
+              ) : (
+                <>
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  启动服务
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* 精简声音模型热切换选择器 */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2 rounded-lg bg-[#0D0D0F] border border-white/[0.06]">
+            <div className="flex items-center gap-2 text-[12px] text-zinc-400 shrink-0">
+              <span>声音模型</span>
+              {activeModel && (
+                <span className="font-mono text-[10px] text-zinc-500">
+                  {formatBytes(activeModel.size_bytes)}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 flex-1 min-w-[200px] justify-end">
+              {models.length > 0 ? (
+                <select
+                  value={activeModel?.rel_path ?? ""}
+                  disabled={switchingModel || ttsState === "starting"}
+                  onChange={(e) => handleModelSelectChange(e.target.value)}
+                  className="max-w-[300px] w-full px-2.5 py-1 rounded-md bg-[#141417] border border-white/[0.08] font-mono text-[11px] text-zinc-200 focus:outline-none focus:border-white/25 disabled:opacity-60"
+                >
+                  {!activeModel && (
+                    <option value="" disabled>
+                      请选择模型...
+                    </option>
+                  )}
+                  {models.map((m) => (
+                    <option
+                      key={m.rel_path}
+                      value={m.rel_path}
+                      className="bg-[#141417]"
+                    >
+                      {m.name} ({formatBytes(m.size_bytes)})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-[11px] text-zinc-500">
+                  {voiceScan?.error || "未检测到本地语音模型"}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={onRefreshVoiceModels}
+                disabled={scanningVoiceModels}
+                title="重新扫描本地模型"
+                className="p-1.5 rounded-md bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-zinc-400 hover:text-zinc-200 transition-colors shrink-0"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${scanningVoiceModels ? "animate-spin" : ""}`}
+                />
+              </button>
+            </div>
+          </div>
+
+          {serviceError && (
+            <div className="px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/25 text-[11px] text-rose-300">
+              {serviceError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-3 gap-3 pt-3 border-t border-white/[0.06] text-[12px]">
+            <div>
+              <div className="text-zinc-500">语音推理 (:7870)</div>
+              <div className="mt-0.5 font-mono text-zinc-200">
+                {serviceStatus.backend_running ? "已就绪" : "未运行"}
+              </div>
+            </div>
+            <div>
+              <div className="text-zinc-500">侧车网关 (:{sidecarPort})</div>
+              <div className="mt-0.5 font-mono text-zinc-200">
+                {serviceStatus.sidecar_running ? "已就绪" : "未运行"}
+              </div>
+            </div>
+            <div>
+              <div className="text-zinc-500">当前激活权重</div>
+              <div className="mt-0.5 font-mono text-zinc-200 truncate">
+                {activeModel ? activeModel.name : "--"}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 右 35% (col-span-4)：手机端扫码连接卡 */}
+        <section className="col-span-12 lg:col-span-4 rounded-xl bg-[#141417] border border-white/[0.07] p-5 flex flex-col justify-between gap-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-[14px] font-medium text-zinc-100">
+                手机端直连
+              </h2>
+              <p className="text-[11px] text-zinc-400 mt-0.5">
+                同一 Wi-Fi 下酒馆填入即可直连
+              </p>
+            </div>
+            <div className="w-12 h-12 rounded-lg bg-zinc-50 text-zinc-950 flex items-center justify-center shrink-0">
+              <QrCode className="w-8 h-8" />
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-[#09090B] border border-white/[0.06]">
+              <span className="font-mono text-[11px] text-zinc-300 truncate">
+                {lanUrl}
+              </span>
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="text-zinc-400 hover:text-zinc-100 transition-colors shrink-0"
+                title="复制地址"
+              >
+                {copied ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={firewallBusy}
+              onClick={() => void handleFirewallClick()}
+              className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-md bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-[12px] text-zinc-300 transition-colors disabled:opacity-60"
+            >
+              {firewallBusy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-400" />
+              ) : (
+                <ShieldCheck className="w-3.5 h-3.5 text-zinc-400" />
+              )}
+              {firewallBusy ? "等待 UAC 授权..." : "一键放行防火墙 (7881)"}
+            </button>
+
+            {firewallNotice && (
+              <div className="text-[11px] text-zinc-400 leading-snug">
+                {firewallNotice}
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* 中部区：小白 3 步就绪引导 */}
+      <section className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <h3 className="text-[12px] font-medium text-zinc-400 uppercase tracking-wider">
+            就绪引导（Checklist）
+          </h3>
+          <span className="font-mono text-[11px] text-zinc-500">
+            {readySteps} / 3 已就绪
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+          {/* 1. 运行环境 */}
+          <div className="rounded-xl bg-[#141417] border border-white/[0.07] p-4 flex flex-col justify-between gap-3">
+            <div className="flex items-start justify-between">
+              <div>
+                <div className="text-[13px] font-medium text-zinc-100">
+                  1. 运行环境
+                </div>
+                <div className="text-[11px] text-zinc-400 mt-0.5">
+                  audiocpp_server + 侧车
+                </div>
+              </div>
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            </div>
+            <div className="font-mono text-[11px] text-zinc-500 truncate">
+              {voiceScan?.root_dir || "E:\\C\\MoonVoice"}
+            </div>
+          </div>
+
+          {/* 2. 声音大模型 */}
+          <div className="rounded-xl bg-[#141417] border border-white/[0.07] p-4 flex flex-col justify-between gap-3">
+            <div className="flex items-start justify-between">
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium text-zinc-100">
+                  2. 声音大模型
+                </div>
+                <div className="text-[11px] text-zinc-400 mt-0.5 truncate">
+                  {activeModel
+                    ? `${activeModel.name} (${formatBytes(activeModel.size_bytes)})`
+                    : "尚未检测到本地语音权重"}
+                </div>
+              </div>
+              {models.length > 0 ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              ) : (
+                <span className="w-2 h-2 rounded-full bg-amber-400 mt-1 shrink-0" />
+              )}
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono text-[11px] text-zinc-500">
+                {models.length > 0 ? `已检测到 ${models.length} 个模型` : "前往引擎页配置路径"}
+              </span>
+              <button
+                type="button"
+                onClick={() => onNavigate("engines")}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.1] text-[11px] text-zinc-200 transition-colors"
+              >
+                引擎配置
+              </button>
+            </div>
+          </div>
+
+          {/* 3. 基础素材包 */}
+          <div className="rounded-xl bg-[#141417] border border-white/[0.07] p-4 flex flex-col justify-between gap-3">
+            <div className="flex items-start justify-between">
+              <div>
+                <div className="text-[13px] font-medium text-zinc-100">
+                  3. 基础素材包
+                </div>
+                <div className="text-[11px] text-zinc-400 mt-0.5">
+                  音色 / 环境音效 (.mvpack)
+                </div>
+              </div>
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            </div>
+            <div className="font-mono text-[11px] text-zinc-500">
+              已挂载 {packCount} 个资源包
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 底部区：50% / 50% 快捷投放槽 + 已挂载资源统计 */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="rounded-xl bg-[#141417]/60 border border-dashed border-white/[0.12] p-5 flex items-center gap-4 hover:border-white/[0.22] transition-colors">
+          <div className="w-10 h-10 rounded-lg bg-white/[0.04] border border-white/[0.06] flex items-center justify-center shrink-0">
+            <Upload className="w-4 h-4 text-zinc-300" />
+          </div>
+          <div>
+            <div className="text-[13px] font-medium text-zinc-200">
+              拖入任意资源包或模型
+            </div>
+            <div className="text-[11px] text-zinc-500 mt-0.5">
+              支持 <span className="font-mono">.mvpack</span> /{" "}
+              <span className="font-mono">.7z</span> /{" "}
+              <span className="font-mono">.zip</span>，全窗口任意处松手即归位
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-xl bg-[#141417] border border-white/[0.07] p-5 flex items-center justify-between">
+          <div className="flex items-center gap-3.5">
+            <div className="w-10 h-10 rounded-lg bg-white/[0.04] border border-white/[0.06] flex items-center justify-center shrink-0">
+              <Package className="w-4 h-4 text-zinc-300" />
+            </div>
+            <div>
+              <div className="text-[13px] font-medium text-zinc-200">
+                已挂载资源概览
+              </div>
+              <div className="text-[11px] font-mono text-zinc-400 mt-0.5">
+                音色 24 · 音效 4轨 · ComfyUI{" "}
+                {comfyConnected ? "已连接" : "未连接"}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate("packs")}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-white/[0.05] hover:bg-white/[0.09] text-[12px] text-zinc-300 transition-colors"
+          >
+            管理
+            <ArrowUpRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* 热切换二次确认弹窗 */}
+      {pendingModel && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-[420px] rounded-xl bg-[#141417] border border-white/[0.1] p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-4 h-4 text-amber-400" />
+              </div>
+              <div>
+                <h3 className="text-[14px] font-medium text-zinc-100">
+                  确认热切换声音模型？
+                </h3>
+                <p className="text-[12px] text-zinc-400 mt-1 leading-relaxed">
+                  切换为{" "}
+                  <span className="font-mono text-zinc-200">
+                    {pendingModel.name}
+                  </span>{" "}
+                  （{formatBytes(pendingModel.size_bytes)}）将重启语音推理后端（:7870）并短暂中断当前语音播放，侧车网关保持在线。
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/[0.06]">
+              <button
+                type="button"
+                onClick={() => setPendingModel(null)}
+                className="px-3 py-1.5 rounded-md bg-white/[0.05] hover:bg-white/[0.1] text-[12px] text-zinc-300 transition-colors"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmHotSwitch()}
+                className="px-3.5 py-1.5 rounded-md bg-zinc-50 hover:bg-zinc-200 text-[12px] font-medium text-zinc-950 transition-colors"
+              >
+                确认热切换
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -14,6 +14,7 @@ interface StatusBarProps {
   quickHint?: string;
   onQuickCheckUpdates?: () => void;
   onOpenUpdates?: () => void;
+  onOpenUpdateSettings?: () => void;
 }
 
 export const StatusBar: React.FC<StatusBarProps> = ({
@@ -21,13 +22,14 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   partialRunning = false,
   ttsPort,
   comfyConnected,
-  appVersion = "0.1.1",
+  appVersion = "0.1.2",
   updateBadge = null,
   updateStatusLabel = "",
   checkingUpdates = false,
   quickHint = "",
   onQuickCheckUpdates,
   onOpenUpdates,
+  onOpenUpdateSettings,
 }) => {
   const ttsDot =
     ttsState === "running"
@@ -127,7 +129,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
         <button
           type="button"
           onClick={handleVersionClick}
-          onDoubleClick={onOpenUpdates}
+          onDoubleClick={onOpenUpdateSettings || onOpenUpdates}
           title={versionTitle}
           className={`group inline-flex items-center gap-1.5 px-1.5 py-0.5 -mr-1.5 rounded transition-colors cursor-pointer hover:bg-white/[0.04] ${pillClass}`}
         >

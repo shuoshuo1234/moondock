@@ -165,6 +165,14 @@ export interface ApplyUpdateResult {
   state: UpdaterStateResponse;
 }
 
+export interface PortableRelocationInfo {
+  should_prompt: boolean;
+  current_exe_dir: string;
+  suggested_target_dir: string;
+  candidates: string[];
+  reason: string;
+}
+
 export function getDefaultUpdateConfig(): UpdateConfig {
   return {
     manifest_url: DEFAULT_MANIFEST_URL,

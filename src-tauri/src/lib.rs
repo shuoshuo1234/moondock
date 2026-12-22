@@ -1173,6 +1173,7 @@ fn detect_default_voice_root(saved_root: Option<String>) -> DetectedRootResult {
                 let hb = has_backend_binary(cand);
                 let hs = has_sidecar_binary(cand);
                 if hb || hs {
+                    crate::updater::record_last_install_dir(cand);
                     return DetectedRootResult {
                         root_dir: cand.to_string_lossy().to_string(),
                         is_portable: true,
@@ -1413,6 +1414,9 @@ pub fn run() {
             updater::rollback_last_update,
             updater::clear_update_cache,
             updater::upgrade_shell_exe,
+            updater::check_portable_relocation,
+            updater::pick_existing_install_dir,
+            updater::relocate_and_upgrade_existing,
             data_hub::load_local_gallery,
             data_hub::load_local_voices,
             data_hub::load_local_scene_audios,

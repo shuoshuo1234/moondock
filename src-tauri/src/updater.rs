@@ -1970,6 +1970,401 @@ pub async fn upgrade_shell_exe(
     .map_err(|e| format!("主程序自更新任务异常: {}", e))?
 }
 
+// ============================================================================
+// Portable Relocation Guard (小白防呆：双击新 EXE 自动识别并一键覆盖已有目录)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct LastInstallRecord {
+    install_dir: String,
+    updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PortableRelocationInfo {
+    pub should_prompt: bool,
+    pub current_exe_dir: String,
+    pub suggested_target_dir: String,
+    pub candidates: Vec<String>,
+    pub reason: String,
+}
+
+fn last_install_record_path() -> Option<PathBuf> {
+    std::env::var("LOCALAPPDATA")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|base| PathBuf::from(base).join("MoonDock").join("last_install.json"))
+}
+
+fn is_dev_target_path(dir: &Path) -> bool {
+    let norm = dir.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    norm.contains("\\src-tauri\\target\\debug") || norm.contains("\\src-tauri\\target\\release")
+}
+
+fn is_valid_install_dir(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let has_backend = dir
+        .join("backend")
+        .join("runtime")
+        .join("audiocpp_server.exe")
+        .is_file();
+    let has_sidecar = dir.join("sidecar").join("moonvoice-sidecar.exe").is_file();
+    has_backend || has_sidecar
+}
+
+pub(crate) fn record_last_install_dir(dir: &Path) {
+    if is_dev_target_path(dir) || !is_valid_install_dir(dir) {
+        return;
+    }
+    let Some(rec_path) = last_install_record_path() else {
+        return;
+    };
+    if let Some(parent) = rec_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let rec = LastInstallRecord {
+        install_dir: dir.to_string_lossy().to_string(),
+        updated_at: now_unix_secs(),
+    };
+    if let Ok(json) = serde_json::to_string_pretty(&rec) {
+        let _ = fs::write(rec_path, format!("{}\n", json));
+    }
+}
+
+fn read_last_install_dir() -> Option<PathBuf> {
+    let rec_path = last_install_record_path()?;
+    let txt = fs::read_to_string(rec_path).ok()?;
+    let rec = serde_json::from_str::<LastInstallRecord>(&txt).ok()?;
+    let trimmed = rec.install_dir.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(trimmed))
+    }
+}
+
+fn same_path_ci(a: &Path, b: &Path) -> bool {
+    let na = a
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    let nb = b
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    !na.is_empty() && na == nb
+}
+
+#[tauri::command]
+pub async fn check_portable_relocation(
+    saved_root: Option<String>,
+) -> Result<PortableRelocationInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let current_exe = match std::env::current_exe() {
+            Ok(p) => p,
+            Err(_) => {
+                return Ok(PortableRelocationInfo {
+                    should_prompt: false,
+                    current_exe_dir: String::new(),
+                    suggested_target_dir: String::new(),
+                    candidates: Vec::new(),
+                    reason: "无法定位当前程序".to_string(),
+                });
+            }
+        };
+        let Some(exe_dir) = current_exe.parent() else {
+            return Ok(PortableRelocationInfo {
+                should_prompt: false,
+                current_exe_dir: String::new(),
+                suggested_target_dir: String::new(),
+                candidates: Vec::new(),
+                reason: "无父目录".to_string(),
+            });
+        };
+        let cur_dir_str = exe_dir.to_string_lossy().to_string();
+
+        // 开发调试目录跳过防呆拦截
+        if is_dev_target_path(exe_dir) {
+            return Ok(PortableRelocationInfo {
+                should_prompt: false,
+                current_exe_dir: cur_dir_str,
+                suggested_target_dir: String::new(),
+                candidates: Vec::new(),
+                reason: "dev_mode".to_string(),
+            });
+        }
+
+        // 如果当前目录（或其父目录）本身就是完整月坞目录，记录它并直接正常启动
+        if is_valid_install_dir(exe_dir) {
+            record_last_install_dir(exe_dir);
+            return Ok(PortableRelocationInfo {
+                should_prompt: false,
+                current_exe_dir: cur_dir_str,
+                suggested_target_dir: String::new(),
+                candidates: Vec::new(),
+                reason: "already_in_install_dir".to_string(),
+            });
+        }
+        if let Some(parent) = exe_dir.parent() {
+            if is_valid_install_dir(parent) {
+                record_last_install_dir(parent);
+                return Ok(PortableRelocationInfo {
+                    should_prompt: false,
+                    current_exe_dir: cur_dir_str,
+                    suggested_target_dir: String::new(),
+                    candidates: Vec::new(),
+                    reason: "already_in_install_parent".to_string(),
+                });
+            }
+        }
+        // 如果当前目录已经包含本地 data/voices（说明用户正在这里全新使用），也不打扰
+        if exe_dir.join("data").join("voices").is_dir() {
+            return Ok(PortableRelocationInfo {
+                should_prompt: false,
+                current_exe_dir: cur_dir_str,
+                suggested_target_dir: String::new(),
+                candidates: Vec::new(),
+                reason: "has_local_data".to_string(),
+            });
+        }
+
+        // 收集电脑上已有的有效月坞安装目录
+        let mut raw_cands: Vec<PathBuf> = Vec::new();
+        if let Some(last) = read_last_install_dir() {
+            raw_cands.push(last);
+        }
+        if let Some(saved) = saved_root.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            raw_cands.push(PathBuf::from(saved));
+        }
+        // 扫描桌面与下载目录中已解压的 MoonDock / MoonVoice 文件夹
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let prof_path = PathBuf::from(&profile);
+            for sub in ["Desktop", "Downloads"] {
+                let parent_dir = prof_path.join(sub);
+                if let Ok(rd) = fs::read_dir(&parent_dir) {
+                    for entry in rd.flatten() {
+                        let p = entry.path();
+                        if p.is_dir() {
+                            let name_l = entry
+                                .file_name()
+                                .to_string_lossy()
+                                .to_ascii_lowercase();
+                            if name_l.contains("moondock") || name_l.contains("moonvoice") {
+                                raw_cands.push(p);
+                            }
+                        }
+                    }
+                }
+            }
+            raw_cands.push(prof_path.join("MoonVoice"));
+            raw_cands.push(prof_path.join("MoonDock"));
+        }
+        for fixed in [r"E:\C\MoonVoice", r"D:\MoonVoice", r"C:\MoonVoice", r"D:\MoonDock"] {
+            raw_cands.push(PathBuf::from(fixed));
+        }
+
+        let mut valid: Vec<String> = Vec::new();
+        for cand in raw_cands {
+            if same_path_ci(&cand, exe_dir) || is_dev_target_path(&cand) {
+                continue;
+            }
+            if !is_valid_install_dir(&cand) {
+                continue;
+            }
+            let s = cand.to_string_lossy().to_string();
+            if !valid.iter().any(|x| x.eq_ignore_ascii_case(&s)) {
+                valid.push(s);
+            }
+        }
+
+        let suggested = valid.first().cloned().unwrap_or_default();
+        let should_prompt = !suggested.is_empty();
+        Ok(PortableRelocationInfo {
+            should_prompt,
+            current_exe_dir: cur_dir_str,
+            suggested_target_dir: suggested,
+            candidates: valid,
+            reason: if should_prompt {
+                "found_existing_install".to_string()
+            } else {
+                "fresh_install".to_string()
+            },
+        })
+    })
+    .await
+    .map_err(|e| format!("检测已有安装目录异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn pick_existing_install_dir() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+$dlg.Description = '选择你原有的月坞（MoonDock / MoonVoice）整合包目录'
+$dlg.ShowNewFolderButton = $false
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    Write-Output $dlg.SelectedPath
+}
+"#;
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-STA", "-Command", script]);
+        configure_hidden_command(&mut cmd);
+        let out = cmd
+            .output()
+            .map_err(|e| format!("打开目录选择器失败: {}", e))?;
+        let selected = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if selected.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(selected))
+        }
+    })
+    .await
+    .map_err(|e| format!("选择安装目录异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn relocate_and_upgrade_existing(
+    app: AppHandle,
+    target_dir: String,
+) -> Result<String, String> {
+    let app_for_task = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = target_dir.trim();
+        if trimmed.is_empty() {
+            return Err("请先选择目标月坞目录".to_string());
+        }
+        let target_path = PathBuf::from(trimmed);
+        if !target_path.is_dir() {
+            return Err(format!("目标目录不存在: {}", trimmed));
+        }
+
+        let current_exe = std::env::current_exe()
+            .map_err(|e| format!("无法获取当前程序路径: {}", e))?;
+        let exe_ext = current_exe
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if !exe_ext.eq_ignore_ascii_case("exe") {
+            return Err("当前运行环境不是 Windows 可执行文件".to_string());
+        }
+        if let Some(cur_dir) = current_exe.parent() {
+            if same_path_ci(cur_dir, &target_path) {
+                return Err("当前程序已经在目标目录中，无需搬家".to_string());
+            }
+        }
+
+        // 停止托管中的侧车与语音推理后端，释放文件锁
+        stop_managed_sidecar();
+        stop_managed_backend();
+
+        let target_exe = target_path.join("MoonDock.exe");
+        let ts = now_unix_secs();
+        let pid = std::process::id();
+        let script_path = std::env::temp_dir().join(format!("moondock-relocate-{}.ps1", ts));
+
+        let src_ps = current_exe.to_string_lossy().replace('\'', "''");
+        let dst_ps = target_exe.to_string_lossy().replace('\'', "''");
+        let dst_dir_ps = target_path.to_string_lossy().replace('\'', "''");
+        let bak_ps = format!("{}.old", dst_ps);
+        let self_ps = script_path.to_string_lossy().replace('\'', "''");
+
+        // 预先写入 last_install.json
+        record_last_install_dir(&target_path);
+
+        let ps_script = format!(
+            "$ErrorActionPreference = 'SilentlyContinue'\r\n\
+             $srcExe = '{src}'\r\n\
+             $dstExe = '{dst}'\r\n\
+             $dstDir = '{dst_dir}'\r\n\
+             $bakExe = '{bak}'\r\n\
+             $self   = '{self_script}'\r\n\
+             for ($i = 0; $i -lt 80; $i++) {{\r\n\
+               if (-not (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ break }}\r\n\
+               Start-Sleep -Milliseconds 150\r\n\
+             }}\r\n\
+             Get-CimInstance Win32_Process -Filter \"Name='MoonDock.exe' OR Name='moondock.exe'\" | ForEach-Object {{\r\n\
+               if ($_.ExecutablePath -and $_.ExecutablePath.Equals($dstExe, [System.StringComparison]::OrdinalIgnoreCase)) {{\r\n\
+                 Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue\r\n\
+               }}\r\n\
+             }}\r\n\
+             Start-Sleep -Milliseconds 350\r\n\
+             $copied = $false\r\n\
+             for ($try = 0; $try -lt 20; $try++) {{\r\n\
+               try {{\r\n\
+                 if (Test-Path -LiteralPath $bakExe) {{ Remove-Item -LiteralPath $bakExe -Force -ErrorAction SilentlyContinue }}\r\n\
+                 if (Test-Path -LiteralPath $dstExe) {{ Move-Item -LiteralPath $dstExe -Destination $bakExe -Force -ErrorAction Stop }}\r\n\
+                 Copy-Item -LiteralPath $srcExe -Destination $dstExe -Force -ErrorAction Stop\r\n\
+                 $copied = $true\r\n\
+                 break\r\n\
+               }} catch {{\r\n\
+                 if (-not (Test-Path -LiteralPath $dstExe) -and (Test-Path -LiteralPath $bakExe)) {{\r\n\
+                   Move-Item -LiteralPath $bakExe -Destination $dstExe -Force -ErrorAction SilentlyContinue\r\n\
+                 }}\r\n\
+                 Start-Sleep -Milliseconds 300\r\n\
+               }}\r\n\
+             }}\r\n\
+             if ($copied) {{\r\n\
+               if (Test-Path -LiteralPath $bakExe) {{ Remove-Item -LiteralPath $bakExe -Force -ErrorAction SilentlyContinue }}\r\n\
+               Start-Process -FilePath $dstExe -WorkingDirectory $dstDir\r\n\
+             }}\r\n\
+             Remove-Item -LiteralPath $self -Force -ErrorAction SilentlyContinue\r\n",
+            src = src_ps,
+            dst = dst_ps,
+            dst_dir = dst_dir_ps,
+            bak = bak_ps,
+            self_script = self_ps,
+            pid = pid
+        );
+
+        fs::write(&script_path, ps_script)
+            .map_err(|e| format!("写出搬家升级脚本失败: {}", e))?;
+
+        let mut helper = Command::new("powershell.exe");
+        helper
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+            ])
+            .arg(&script_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            helper.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+        }
+        helper
+            .spawn()
+            .map_err(|e| format!("启动自动覆盖脚本失败: {}", e))?;
+
+        let app_exit = app_for_task.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(450));
+            crate::request_clean_exit(&app_exit);
+        });
+
+        Ok(format!(
+            "正在自动替换 {} 内的 MoonDock.exe 并重启，原有数据完全保留...",
+            trimmed
+        ))
+    })
+    .await
+    .map_err(|e| format!("覆盖已有目录任务异常: {}", e))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

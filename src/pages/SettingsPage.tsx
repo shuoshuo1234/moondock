@@ -13,6 +13,9 @@ import {
   Sun,
   Moon,
   Monitor,
+  ChevronDown,
+  ChevronRight,
+  ArrowUpCircle,
 } from "lucide-react";
 import { cn } from "../lib/utils";
 import { formatBytes } from "../lib/voiceService";
@@ -54,6 +57,7 @@ interface SettingsPageProps {
   onStageUpdates: () => void;
   onApplyUpdate: () => void;
   onUpgradeShell?: () => void;
+  onOpenUpdateModal?: () => void;
   onRollbackUpdate: () => void;
   onClearUpdateCache: () => void;
   sponsorAutoExpand: boolean;
@@ -80,6 +84,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onStageUpdates,
   onApplyUpdate,
   onUpgradeShell,
+  onOpenUpdateModal,
   onRollbackUpdate,
   onClearUpdateCache,
   sponsorAutoExpand,
@@ -106,6 +111,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [proxyDraft, setProxyDraft] = useState(updateConfig.proxy_url);
   const [autoCheck, setAutoCheck] = useState(updateConfig.auto_check_on_startup);
   const [cfgSavedTip, setCfgSavedTip] = useState(false);
+  const [showAdvancedMirrors, setShowAdvancedMirrors] = useState(false);
 
   const [confirmMode, setConfirmMode] = useState<"apply" | "rollback" | null>(null);
 
@@ -387,23 +393,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     <span className="font-mono text-[13px] text-zinc-100">
                       v{shellVersion}
                     </span>
-                    {updateCheck?.shell_update_available &&
-                      (updateCheck.shell_download_url || updateCheck.shell_release_url) && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void openExternal(
-                              updateCheck.shell_release_url ||
-                                updateCheck.shell_download_url!
-                            )
-                          }
-                          title="前往 GitHub Release 页面查看更新日志"
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-mono text-[10px] hover:bg-amber-500/25"
-                        >
-                          v{updateCheck.shell_latest}
-                          <ExternalLink className="w-2.5 h-2.5" />
-                        </button>
-                      )}
+                    {updateCheck?.shell_update_available && updateCheck.shell_latest && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-mono text-[10px]">
+                        新 v{updateCheck.shell_latest}
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -431,6 +425,67 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* 显著升级卡片：只要有可用更新或已暂存更新即高亮呈现 */}
+              {(updateCheck?.shell_update_available ||
+                (updateCheck && updateCheck.diffs.length > 0) ||
+                pending) && (
+                <div className="rounded-xl bg-[#16161B] border border-amber-400/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-2 text-[13px] font-medium text-zinc-100">
+                      <ArrowUpCircle className="w-4 h-4 text-amber-300 shrink-0" />
+                      <span>
+                        {updateCheck?.shell_update_available && updateCheck.shell_latest
+                          ? `发现新版本 MoonDock v${updateCheck.shell_latest}`
+                          : pending
+                          ? `更新已就绪（${pending.files.length} 个组件文件待应用）`
+                          : `发现 ${updateCheck?.diffs.length ?? 0} 个组件更新`}
+                      </span>
+                    </div>
+                    <p className="text-[11.5px] text-zinc-400 leading-relaxed">
+                      {updateCheck?.release_notes ||
+                        "自动通过国内加速源下载并校验完整性，用户自定义音色、立绘与模型数据绝不覆盖。"}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busyAny}
+                      onClick={() => {
+                        if (onOpenUpdateModal) {
+                          onOpenUpdateModal();
+                        } else if (updateCheck?.shell_update_available && onUpgradeShell) {
+                          onUpgradeShell();
+                        } else if (pending) {
+                          handleApplyClick();
+                        } else {
+                          onStageUpdates();
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-zinc-50 hover:bg-zinc-200 text-[12.5px] font-medium text-zinc-950 disabled:opacity-60 transition-colors"
+                    >
+                      {busyAny ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      {updateBusy === "upgrading_shell"
+                        ? "正在升级..."
+                        : "立即升级"}
+                    </button>
+                    {updateCheck?.shell_release_url && (
+                      <button
+                        type="button"
+                        onClick={() => void openExternal(updateCheck.shell_release_url!)}
+                        title="查看更新日志"
+                        className="p-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-zinc-400 hover:text-zinc-100 transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* 数据保护红线 */}
               <div className="rounded-lg bg-[#0D0D0F] border border-white/[0.06] px-3 py-2.5 flex flex-wrap items-center gap-2 text-[11px]">
@@ -464,46 +519,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   检查更新
                 </button>
 
-                {updateCheck?.shell_update_available &&
-                  (updateCheck.shell_download_url || updateCheck.shell_release_url) &&
-                  onUpgradeShell && (
-                    <button
-                      type="button"
-                      disabled={busyAny}
-                      onClick={onUpgradeShell}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-amber-400 hover:bg-amber-300 text-[12px] font-medium text-zinc-950 disabled:opacity-60 transition-colors"
-                    >
-                      {updateBusy === "upgrading_shell" ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Download className="w-3.5 h-3.5" />
-                      )}
-                      {updateBusy === "upgrading_shell"
-                        ? "正在下载并替换重启..."
-                        : `一键升级桌面端 v${updateCheck.shell_latest || "新版"}${
-                            updateCheck.shell_size
-                              ? `（${formatBytes(updateCheck.shell_size)}）`
-                              : ""
-                          }`}
-                    </button>
-                  )}
-
-                {updateCheck && updateCheck.diffs.length > 0 && !pending && (
-                  <button
-                    type="button"
-                    disabled={busyAny}
-                    onClick={onStageUpdates}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-zinc-50 hover:bg-zinc-200 text-[12px] font-medium text-zinc-950 disabled:opacity-60 transition-colors"
-                  >
-                    {updateBusy === "staging" ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Download className="w-3.5 h-3.5" />
-                    )}
-                    下载至暂存区（{formatBytes(updateCheck.total_download_bytes)}）
-                  </button>
-                )}
-
                 {pending && (
                   <button
                     type="button"
@@ -516,7 +531,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     ) : (
                       <Play className="w-3.5 h-3.5 fill-current" />
                     )}
-                    立即应用更新（{pending.files.length} 个文件）
+                    应用暂存更新（{pending.files.length} 个文件）
                   </button>
                 )}
 
@@ -664,91 +679,44 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </div>
               )}
 
-              {/* 分发源与国内加速配置 */}
-              <div className="pt-4 border-t border-white/[0.06] space-y-3.5">
+              {/* 常用开关（始终可见） */}
+              <div className="pt-4 border-t border-white/[0.06] space-y-4">
                 <div className="flex items-center justify-between">
-                  <div className="text-[13px] font-medium text-zinc-100">
-                    GitHub Releases 与国内加速源
+                  <div>
+                    <div className="text-[13px] font-medium text-zinc-100">
+                      启动时静默检查更新
+                    </div>
+                    <div className="text-[11px] text-zinc-500">
+                      开启后每次启动自动在后台检查新版本，有更新时在左下角轻提示
+                    </div>
                   </div>
                   <button
                     type="button"
-                    onClick={handleResetMirrors}
-                    className="text-[11px] text-zinc-400 hover:text-zinc-200 transition-colors"
+                    role="switch"
+                    aria-checked={autoCheck}
+                    aria-label="启动时静默检查更新"
+                    onClick={() => {
+                      const next = !autoCheck;
+                      setAutoCheck(next);
+                      onSaveUpdateConfig({
+                        ...updateConfig,
+                        auto_check_on_startup: next,
+                      });
+                    }}
+                    className={cn(
+                      "w-9 h-5 rounded-full transition-colors p-0.5 shrink-0",
+                      autoCheck ? "bg-zinc-100" : "bg-zinc-700"
+                    )}
                   >
-                    恢复默认
-                  </button>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-[11px] text-zinc-400">
-                    更新清单 URL（默认 shuoshuo1234/moondock）
-                  </label>
-                  <input
-                    type="text"
-                    value={manifestDraft}
-                    onChange={(e) => setManifestDraft(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] font-mono text-[11px] text-zinc-200 focus:outline-none focus:border-white/25"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-[11px] text-zinc-400">
-                    国内加速前缀（每行一个，按顺序自动回退）
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={mirrorsText}
-                    onChange={(e) => setMirrorsText(e.target.value)}
-                    placeholder={"https://gh-proxy.com/\nhttps://gh-proxy.org/"}
-                    className="w-full px-3 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] font-mono text-[11px] text-zinc-200 focus:outline-none focus:border-white/25 resize-y"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-[11px] text-zinc-400">
-                    可选 HTTP / SOCKS5 代理（留空走系统默认，如 http://127.0.0.1:7890）
-                  </label>
-                  <input
-                    type="text"
-                    value={proxyDraft}
-                    onChange={(e) => setProxyDraft(e.target.value)}
-                    placeholder="留空不使用独立代理"
-                    className="w-full px-3 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] font-mono text-[11px] text-zinc-200 focus:outline-none focus:border-white/25"
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center gap-5 pt-1 text-[12px] text-zinc-300">
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={allowDirect}
-                      onChange={(e) => setAllowDirect(e.target.checked)}
-                      className="w-3.5 h-3.5 accent-zinc-100"
+                    <span
+                      className={cn(
+                        "block w-4 h-4 rounded-full transition-transform",
+                        autoCheck
+                          ? "translate-x-4 bg-zinc-950"
+                          : "translate-x-0 bg-zinc-300"
+                      )}
                     />
-                    加速源失败后允许直连 GitHub
-                  </label>
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={autoCheck}
-                      onChange={(e) => setAutoCheck(e.target.checked)}
-                      className="w-3.5 h-3.5 accent-zinc-100"
-                    />
-                    启动时静默检查更新
-                  </label>
-                </div>
-
-                <div className="flex items-center gap-3 pt-1">
-                  <button
-                    type="button"
-                    onClick={handleSaveCfg}
-                    className="px-3.5 py-1.5 rounded-md bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.08] text-[12px] text-zinc-100 transition-colors"
-                  >
-                    保存加速配置
                   </button>
-                  {cfgSavedTip && (
-                    <span className="text-[11px] text-emerald-400">已保存</span>
-                  )}
                 </div>
 
                 {/* 赞赏展开开关 */}
@@ -782,6 +750,109 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     />
                   </button>
                 </div>
+              </div>
+
+              {/* 折叠收纳：高级更新源与国内加速配置（避免普通用户误改） */}
+              <div className="rounded-lg bg-[#0D0D0F] border border-white/[0.06] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedMirrors((v) => !v)}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-white/[0.03] transition-colors"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    {showAdvancedMirrors ? (
+                      <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    )}
+                    <span className="text-[12px] font-medium text-zinc-200">
+                      高级：更新源与国内加速配置
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-zinc-500 shrink-0">
+                    {proxyDraft.trim()
+                      ? "已配置自定义代理"
+                      : `默认自动优选（${updateConfig.mirror_prefixes.length} 个加速源）`}
+                  </span>
+                </button>
+
+                {showAdvancedMirrors && (
+                  <div className="px-3.5 pb-3.5 pt-2 border-t border-white/[0.05] space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] text-zinc-500">
+                        默认已内置国内可用加速源，通常无需手动调整。
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleResetMirrors}
+                        className="text-[11px] text-zinc-400 hover:text-zinc-200 transition-colors"
+                      >
+                        恢复默认
+                      </button>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">
+                        更新清单 URL（默认 shuoshuo1234/moondock）
+                      </label>
+                      <input
+                        type="text"
+                        value={manifestDraft}
+                        onChange={(e) => setManifestDraft(e.target.value)}
+                        className="w-full px-3 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] font-mono text-[11px] text-zinc-200 focus:outline-none focus:border-white/25"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">
+                        国内加速前缀（每行一个，按顺序自动回退）
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={mirrorsText}
+                        onChange={(e) => setMirrorsText(e.target.value)}
+                        placeholder={"https://gh-proxy.com/\nhttps://gh-proxy.org/"}
+                        className="w-full px-3 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] font-mono text-[11px] text-zinc-200 focus:outline-none focus:border-white/25 resize-y"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">
+                        可选 HTTP / SOCKS5 代理（留空走系统默认，如 http://127.0.0.1:7890）
+                      </label>
+                      <input
+                        type="text"
+                        value={proxyDraft}
+                        onChange={(e) => setProxyDraft(e.target.value)}
+                        placeholder="留空不使用独立代理"
+                        className="w-full px-3 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] font-mono text-[11px] text-zinc-200 focus:outline-none focus:border-white/25"
+                      />
+                    </div>
+
+                    <label className="inline-flex items-center gap-2 text-[12px] text-zinc-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allowDirect}
+                        onChange={(e) => setAllowDirect(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-zinc-100"
+                      />
+                      加速源失败后允许直连 GitHub
+                    </label>
+
+                    <div className="flex items-center gap-3 pt-1">
+                      <button
+                        type="button"
+                        onClick={handleSaveCfg}
+                        className="px-3.5 py-1.5 rounded-md bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.08] text-[12px] text-zinc-100 transition-colors"
+                      >
+                        保存加速配置
+                      </button>
+                      {cfgSavedTip && (
+                        <span className="text-[11px] text-emerald-400">已保存</span>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}

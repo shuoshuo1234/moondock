@@ -26,6 +26,8 @@ import { EnginesPage } from "./pages/EnginesPage";
 import { RecommendationsPage } from "./pages/RecommendationsPage";
 import { ConsolePage, type LogEntry } from "./pages/ConsolePage";
 import { GuideModal } from "./components/GuideModal";
+import { UpdateModal } from "./components/UpdateModal";
+import { RelocationGuardModal } from "./components/RelocationGuardModal";
 import { SettingsPage, type SettingsSection } from "./pages/SettingsPage";
 import { SupportPage } from "./pages/SupportPage";
 import { cn } from "./lib/utils";
@@ -62,6 +64,7 @@ import {
   toRustUpdateConfig,
   type ApplyUpdateResult,
   type UpdateCheckResult,
+  type PortableRelocationInfo,
   type UpdateConfig,
   type UpdateProgressEvent,
   type UpdaterStateResponse,
@@ -298,6 +301,11 @@ export function App() {
   >("idle");
   const [statusQuickHint, setStatusQuickHint] = useState<string>("");
   const statusHintTimerRef = useRef<number | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [relocationInfo, setRelocationInfo] = useState<PortableRelocationInfo | null>(null);
+  const [relocationBusy, setRelocationBusy] = useState(false);
+  const [relocationError, setRelocationError] = useState("");
+  const relocationCheckedRef = useRef(false);
   const [updateNotice, setUpdateNotice] = useState<{
     type: "info" | "success" | "error";
     text: string;
@@ -842,6 +850,58 @@ export function App() {
     };
   }, [voiceRootDir, updateConfig, appendLog]);
 
+  // 小白防呆：若是独立 EXE 在空目录启动但电脑里已有旧月坞目录，弹出全屏模糊引导一键覆盖升级
+  useEffect(() => {
+    if (relocationCheckedRef.current) return;
+    relocationCheckedRef.current = true;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const saved = localStorage.getItem(VOICE_ROOT_STORAGE_KEY) || null;
+        const info = await invoke<PortableRelocationInfo>("check_portable_relocation", {
+          savedRoot: saved,
+        });
+        if (!cancelled && info?.should_prompt) {
+          setRelocationInfo(info);
+        }
+      } catch {
+        // 浏览器预览环境忽略
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handlePickExistingInstallDir = async (): Promise<string | null> => {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return await invoke<string | null>("pick_existing_install_dir");
+    } catch {
+      return null;
+    }
+  };
+
+  const handleConfirmRelocate = async (targetDir: string) => {
+    if (relocationBusy) return;
+    setRelocationBusy(true);
+    setRelocationError("");
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const msg = await invoke<string>("relocate_and_upgrade_existing", {
+        targetDir,
+      });
+      pushToast("success", msg);
+      appendLog("tts", "info", `[防呆搬家] ${msg}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setRelocationError(msg);
+      pushToast("error", `覆盖升级失败：${msg}`);
+      setRelocationBusy(false);
+    }
+  };
+
   const handleSaveUpdateConfig = (cfg: UpdateConfig) => {
     setUpdateConfig(cfg);
     saveUpdateConfig(cfg);
@@ -945,6 +1005,68 @@ export function App() {
       appendLog("tts", "error", `[updater] 桌面端升级失败: ${msg}`);
       busyOpRef.current = false;
       setUpdateBusy("idle");
+    }
+  };
+
+  // 全屏模糊升级弹窗的一键确定升级（统一串联 L2/L3 与 L1 主程序自替换）
+  const handleUnifiedUpgrade = async () => {
+    if (updateBusy !== "idle") return;
+    const hasDiffs = Boolean(updateCheck && updateCheck.diffs.length > 0);
+    const hasPending = Boolean(updaterState?.state.pending_update);
+    const hasShell = Boolean(updateCheck?.shell_update_available);
+
+    // 1. 先处理 L2 / L3 组件更新（如有）
+    if (hasDiffs || hasPending) {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        if (hasDiffs && !hasPending && updateCheck) {
+          setUpdateBusy("staging");
+          setUpdateNotice(null);
+          const staged = await invoke<UpdaterStateResponse>("stage_updates", {
+            rootDir: voiceRootDir,
+            config: toRustUpdateConfig(updateConfig),
+            manifest: updateCheck.manifest,
+          });
+          setUpdaterState(staged);
+        }
+        setUpdateBusy("applying");
+        busyOpRef.current = true;
+        const applyRes = await invoke<ApplyUpdateResult>("apply_staged_update", {
+          rootDir: voiceRootDir,
+          lanMode,
+        });
+        setUpdaterState(applyRes.state);
+        if (!applyRes.success) {
+          setUpdateNotice({ type: "error", text: applyRes.message });
+          busyOpRef.current = false;
+          setUpdateBusy("idle");
+          return;
+        }
+        if (!hasShell) {
+          setUpdateCheck(null);
+          setUpdateNotice({ type: "success", text: applyRes.message });
+          pushToast("success", applyRes.message);
+          void syncServiceStatus();
+          busyOpRef.current = false;
+          setUpdateBusy("idle");
+          window.setTimeout(() => setUpdateModalOpen(false), 1200);
+          return;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setUpdateNotice({ type: "error", text: `组件升级失败：${msg}` });
+        appendLog("tts", "error", `[updater] 组件升级失败: ${msg}`);
+        busyOpRef.current = false;
+        setUpdateBusy("idle");
+        return;
+      }
+      busyOpRef.current = false;
+      setUpdateBusy("idle");
+    }
+
+    // 2. 再执行 L1 桌面主程序一键下载校验与自动覆盖重启
+    if (hasShell) {
+      await handleUpgradeShell();
     }
   };
 
@@ -1657,7 +1779,8 @@ export function App() {
       ? "running"
       : "idle";
 
-  const isOverlayActive = dropPhase !== "none";
+  const isOverlayActive =
+    dropPhase !== "none" || updateModalOpen || Boolean(relocationInfo?.should_prompt);
 
   const hasPendingUpdate = Boolean(updaterState?.state.pending_update);
   const hasAvailableUpdate = Boolean(
@@ -1704,6 +1827,15 @@ export function App() {
       : "";
 
   const handleOpenUpdates = () => {
+    if (hasAvailableUpdate || hasPendingUpdate || updateBusy === "staging" || updateBusy === "upgrading_shell") {
+      setUpdateModalOpen(true);
+      return;
+    }
+    setSettingsSection("updates");
+    setActiveTab("settings");
+  };
+
+  const handleOpenUpdateSettings = () => {
     setSettingsSection("updates");
     setActiveTab("settings");
   };
@@ -1935,6 +2067,7 @@ export function App() {
                   onStageUpdates={() => void handleStageUpdates()}
                   onApplyUpdate={() => void handleApplyUpdate()}
                   onUpgradeShell={() => void handleUpgradeShell()}
+                  onOpenUpdateModal={() => setUpdateModalOpen(true)}
                   onRollbackUpdate={() => void handleRollbackUpdate()}
                   onClearUpdateCache={() => void handleClearUpdateCache()}
                   sponsorAutoExpand={sponsorAutoExpand}
@@ -1955,13 +2088,14 @@ export function App() {
           }
           ttsPort={SIDECAR_PORT}
           comfyConnected={comfyConnected}
-          appVersion={updaterState?.shell_version || "0.1.1"}
+          appVersion={updaterState?.shell_version || "0.1.2"}
           updateBadge={updateBadge}
           updateStatusLabel={updateStatusLabel}
           checkingUpdates={updateBusy === "checking"}
           quickHint={statusQuickHint}
           onQuickCheckUpdates={() => void handleCheckUpdates({ fromStatusBar: true })}
           onOpenUpdates={handleOpenUpdates}
+          onOpenUpdateSettings={handleOpenUpdateSettings}
         />
       </div>
 
@@ -1969,6 +2103,24 @@ export function App() {
         phase={dropPhase}
         fileSummary={dropFileSummary}
         resolvedTheme={resolvedTheme}
+      />
+      <UpdateModal
+        open={updateModalOpen}
+        updateCheck={updateCheck}
+        updaterState={updaterState}
+        updateProgress={updateProgress}
+        updateBusy={updateBusy}
+        updateNotice={updateNotice}
+        onConfirmUpgrade={() => void handleUnifiedUpgrade()}
+        onClose={() => setUpdateModalOpen(false)}
+      />
+      <RelocationGuardModal
+        info={relocationInfo}
+        busy={relocationBusy}
+        errorText={relocationError}
+        onPickDir={handlePickExistingInstallDir}
+        onConfirmRelocate={(dir) => void handleConfirmRelocate(dir)}
+        onDismissFresh={() => setRelocationInfo(null)}
       />
       <GuideModal
         open={guideOpen}

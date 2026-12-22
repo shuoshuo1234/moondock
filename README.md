@@ -51,3 +51,20 @@ npm run tauri dev
 ```
 
 Windows 下也可直接双击根目录 `start-moondock.bat` 启动实时预览。
+
+---
+
+## 致谢与采用的开源项目 / 插件
+
+MoonDock（月坞）与配套生态离不开以下优秀开源项目与社区作者的贡献，在此致以诚挚感谢（各项代码、模型与插件的版权及著作权均归原作者所有）：
+
+| 项目 / 插件 | 作者 / 团队 | 用途说明 | 原址链接 |
+|---|---|---|---|
+| **SnapRef-Moss-PRE1** | 0ppxnhximxr | MOSS-Image 单/多图角色一致性参考 ComfyUI 节点（MoonDock 为国内免梯一键安装封装其节点文件，未修改原作者归属与许可） | https://huggingface.co/0ppxnhximxr/SnapRef-Moss-PRE1 |
+| **ComfyUI** | comfyanonymous | 底层节点式 AI 图像生成引擎 | https://github.com/comfyanonymous/ComfyUI |
+| **ComfyUI-Manager** | ltdrdata | ComfyUI 节点与依赖管理扩展 | https://github.com/ltdrdata/ComfyUI-Manager |
+| **SillyTavern** | SillyTavern Team | 酒馆前端主程序 | https://github.com/SillyTavern/SillyTavern |
+| **ST-indexTTS2-X-Player** | Thirteen-Moons | 月声酒馆插件（`st-moonvoice-tts`）的上游衍生基础（AGPL-3.0） | https://github.com/Thirteen-Moons |
+| **时光记忆 Horae** | SenriYuki | 推荐的酒馆时间线与角色档案记忆插件（支持与月声自动配音联动） | https://github.com/SenriYuki/SillyTavern-Horae |
+| **MoonlitEchoes Theme** | RivelleDays | 推荐的酒馆界面美化主题 | https://github.com/RivelleDays/SillyTavern-MoonlitEchoesTheme |
+| **Tauri / React / Tailwind CSS** | Tauri & 开源社区 | MoonDock 桌面客户端核心框架 | https://github.com/tauri-apps/tauri |

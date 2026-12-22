@@ -1,3 +1,4 @@
+mod comfy_plugins;
 mod data_hub;
 mod env_bootstrap;
 mod image_models;
@@ -1374,6 +1375,9 @@ pub fn run() {
             image_models::fetch_ecosystem_json,
             image_models::fetch_bilibili_up_info,
             image_models::search_online_models,
+            comfy_plugins::scan_comfy_plugins,
+            comfy_plugins::check_comfy_plugin_updates,
+            comfy_plugins::install_comfy_plugin,
             packs::list_resource_packs,
             packs::toggle_resource_pack,
             packs::delete_resource_pack,

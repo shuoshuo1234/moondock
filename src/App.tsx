@@ -1818,6 +1818,8 @@ export function App() {
               {activeTab === "recommendations" && (
                 <RecommendationsPage
                   updateConfig={updateConfig}
+                  comfyRootDir={comfyRootDir}
+                  onComfyRootDirChange={handleComfyRootDirChange}
                   onToast={pushToast}
                   onAppendLog={appendLog}
                 />

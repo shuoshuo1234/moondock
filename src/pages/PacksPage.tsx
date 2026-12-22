@@ -201,6 +201,9 @@ export const PacksPage: React.FC<PacksPageProps> = ({
   const [packAuthor, setPackAuthor] = useState("");
   const [packVersion, setPackVersion] = useState("v1.0.0");
   const [packDesc, setPackDesc] = useState("");
+  const [exportFileName, setExportFileName] = useState("");
+  const [exportTargetPack, setExportTargetPack] = useState<PackSummary | null>(null);
+  const [exportTargetName, setExportTargetName] = useState("");
   const [coverDataUrl, setCoverDataUrl] = useState<string | null>(null);
   const [saveToLocal, setSaveToLocal] = useState(true);
   const [obfuscateVoices, setObfuscateVoices] = useState(false);
@@ -510,14 +513,33 @@ export const PacksPage: React.FC<PacksPageProps> = ({
     }
   };
 
-  const handleExportExistingPack = async (pack: PackSummary) => {
+  const openExportExistingModal = (pack: PackSummary) => {
+    const safeVer = (pack.version || "")
+      .replace(/[^a-zA-Z0-9.-]/g, "")
+      .trim();
+    const defaultBase = (pack.name || pack.pack_id)
+      .replace(/[<>:"/\\|?*]/g, "_")
+      .trim();
+    setExportTargetPack(pack);
+    setExportTargetName(safeVer ? `${defaultBase}-${safeVer}` : defaultBase);
+  };
+
+  const handleExportExistingPack = async (
+    pack: PackSummary,
+    customFilename?: string
+  ) => {
     if (exportingPackId) return;
     setExportingPackId(pack.pack_id);
     try {
-      const res = await exportExistingPack(rootDir, pack.pack_id);
+      const res = await exportExistingPack(
+        rootDir,
+        pack.pack_id,
+        customFilename?.trim() || null
+      );
       const tip = `已将「${pack.name}」导出至桌面（${formatBytes(res.size_bytes)}）`;
-      notify("success", tip);
+      notify("success", `${tip}：${res.output_path}`);
       onAppendLog?.("unpack", "info", `[导出] ${tip} -> ${res.output_path}`);
+      setExportTargetPack(null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       notify("error", msg);
@@ -689,6 +711,7 @@ export const PacksPage: React.FC<PacksPageProps> = ({
         save_to_local: saveToLocal,
         voice_password:
           obfuscateVoices && hasSelectedVoices ? voicePassword.trim() : null,
+        output_filename: exportFileName.trim() || null,
       });
       const catLabel = CATEGORY_LABELS[res.category] || "资源包";
       const tip = `已按「${catLabel}」导出 ${res.item_count} 项素材（${formatBytes(
@@ -1077,7 +1100,7 @@ export const PacksPage: React.FC<PacksPageProps> = ({
                         <button
                           type="button"
                           disabled={exportingPackId === pack.pack_id}
-                          onClick={() => void handleExportExistingPack(pack)}
+                          onClick={() => openExportExistingModal(pack)}
                           className="inline-flex items-center gap-1 text-zinc-300 hover:text-zinc-50 transition-colors disabled:opacity-50"
                         >
                           {exportingPackId === pack.pack_id ? (
@@ -1489,6 +1512,44 @@ export const PacksPage: React.FC<PacksPageProps> = ({
                 className="w-full px-3 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] text-[12px] text-zinc-200 focus:outline-none focus:border-white/25"
               />
 
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={exportFileName}
+                    onChange={(e) => setExportFileName(e.target.value)}
+                    placeholder="导出文件名（支持中文，留空默认使用资源包名称）"
+                    className="flex-1 px-3 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] text-[12px] text-zinc-200 focus:outline-none focus:border-white/25"
+                  />
+                  <span className="text-[11px] font-mono text-zinc-500 shrink-0">
+                    .mvpack
+                  </span>
+                </div>
+                <div className="text-[10.5px] text-zinc-500 pl-0.5 truncate">
+                  导出预览：
+                  <span className="text-zinc-300">
+                    {(() => {
+                      const custom = exportFileName
+                        .trim()
+                        .replace(/\.mvpack$/i, "")
+                        .replace(/[<>:"/\\|?*]/g, "_");
+                      if (custom) return `${custom}.mvpack`;
+                      const base = (packName.trim() || "资源包").replace(
+                        /[<>:"/\\|?*]/g,
+                        "_"
+                      );
+                      const safeVer = (packVersion.trim() || "v1.0.0").replace(
+                        /[^a-zA-Z0-9.-]/g,
+                        ""
+                      );
+                      return safeVer
+                        ? `${base}-${safeVer}.mvpack`
+                        : `${base}.mvpack`;
+                    })()}
+                  </span>
+                </div>
+              </div>
+
               <div className="rounded-lg bg-[#0D0D0F] border border-white/[0.06] overflow-hidden">
                 <div className="px-3.5 py-2.5 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1">
@@ -1681,6 +1742,99 @@ export const PacksPage: React.FC<PacksPageProps> = ({
                   {exporting ? "打包中..." : "导出 .mvpack 到桌面"}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 导出已有资源包 · 自定义文件名弹窗（支持中文） */}
+      {exportTargetPack && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !exportingPackId && setExportTargetPack(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[#111114] border border-white/[0.1] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-white/[0.07] flex items-center justify-between">
+              <h2 className="text-[14px] font-semibold text-zinc-100">
+                导出资源包 · {exportTargetPack.name}
+              </h2>
+              <button
+                type="button"
+                disabled={Boolean(exportingPackId)}
+                onClick={() => setExportTargetPack(null)}
+                className="p-1 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <div className="space-y-1.5">
+                <label className="text-[11.5px] text-zinc-400 block">
+                  导出文件名（支持中文，将保存到桌面）
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    autoFocus
+                    value={exportTargetName}
+                    onChange={(e) => setExportTargetName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !exportingPackId) {
+                        void handleExportExistingPack(
+                          exportTargetPack,
+                          exportTargetName
+                        );
+                      }
+                    }}
+                    placeholder={exportTargetPack.name}
+                    className="flex-1 px-3 py-1.5 rounded-md bg-[#09090B] border border-white/[0.1] text-[12.5px] text-zinc-100 focus:outline-none focus:border-white/30"
+                  />
+                  <span className="text-[11.5px] font-mono text-zinc-500 shrink-0">
+                    .mvpack
+                  </span>
+                </div>
+              </div>
+              <div className="text-[11px] text-zinc-500 truncate">
+                文件预览：
+                <span className="text-zinc-300">
+                  {(
+                    exportTargetName
+                      .trim()
+                      .replace(/\.mvpack$/i, "")
+                      .replace(/[<>:"/\\|?*]/g, "_") || exportTargetPack.name
+                  )}
+                  .mvpack
+                </span>
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t border-white/[0.07] flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={Boolean(exportingPackId)}
+                onClick={() => setExportTargetPack(null)}
+                className="px-3 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-[12px] text-zinc-200"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(exportingPackId)}
+                onClick={() =>
+                  void handleExportExistingPack(
+                    exportTargetPack,
+                    exportTargetName
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-zinc-50 text-zinc-950 hover:bg-zinc-200 disabled:opacity-50 text-[12px] font-medium"
+              >
+                {exportingPackId === exportTargetPack.pack_id && (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                )}
+                导出到桌面
+              </button>
             </div>
           </div>
         </div>

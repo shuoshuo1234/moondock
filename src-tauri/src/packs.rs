@@ -157,6 +157,8 @@ pub struct ExportPackRequest {
     pub save_to_local: bool,
     #[serde(default)]
     pub voice_password: Option<String>,
+    #[serde(default)]
+    pub output_filename: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -284,6 +286,85 @@ fn sanitize_pack_id_from_name(raw: &str) -> String {
         format!("pack-{}", ts)
     } else {
         trimmed.chars().take(64).collect()
+    }
+}
+
+/// 清理导出到桌面的 .mvpack 文件名（保留中文等 Unicode 字符，仅过滤 Windows 非法字符与保留设备名）
+fn sanitize_export_filename(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    let without_ext = if trimmed.len() >= 7
+        && trimmed.as_bytes()[trimmed.len() - 7..].eq_ignore_ascii_case(b".mvpack")
+    {
+        &trimmed[..trimmed.len() - 7]
+    } else {
+        trimmed
+    };
+    let cleaned: String = without_ext
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control()
+            {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .trim_matches(|c: char| c == ' ' || c == '.')
+        .chars()
+        .take(80)
+        .collect();
+    let cleaned = cleaned
+        .trim_end_matches(|c: char| c == ' ' || c == '.')
+        .to_string();
+    let upper = cleaned.to_ascii_uppercase();
+    let is_reserved = matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if cleaned.is_empty() || is_reserved || !cleaned.chars().any(|c| c != '_') {
+        fallback.to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn build_export_mvpack_filename(
+    custom_filename: Option<&str>,
+    pack_name: &str,
+    safe_ver: &str,
+    fallback_id: &str,
+) -> String {
+    if let Some(custom) = custom_filename.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let stem = sanitize_export_filename(custom, fallback_id);
+        return format!("{}.mvpack", stem);
+    }
+    let stem = sanitize_export_filename(pack_name, fallback_id);
+    if safe_ver.is_empty() {
+        format!("{}.mvpack", stem)
+    } else {
+        format!("{}-{}.mvpack", stem, safe_ver)
     }
 }
 
@@ -1355,6 +1436,7 @@ pub fn read_pack_asset_data_url(
 pub async fn export_existing_pack(
     root_dir: String,
     pack_id: String,
+    output_filename: Option<String>,
 ) -> Result<ExportPackResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let valid_id = validate_pack_id(&pack_id)?;
@@ -1388,7 +1470,17 @@ pub async fn export_existing_pack(
             |c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-',
             "",
         );
-        let out_file = desktop.join(format!("{}-{}.mvpack", valid_id, safe_ver));
+        let display_name = manifest
+            .as_ref()
+            .map(|m| m.name.as_str())
+            .unwrap_or("");
+        let out_name = build_export_mvpack_filename(
+            output_filename.as_deref(),
+            display_name,
+            &safe_ver,
+            &valid_id,
+        );
+        let out_file = desktop.join(out_name);
         if out_file.is_file() {
             let _ = fs::remove_file(&out_file);
         }
@@ -2016,7 +2108,13 @@ pub async fn export_resource_pack(req: ExportPackRequest) -> Result<ExportPackRe
             |c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-',
             "",
         );
-        let out_file = desktop.join(format!("{}-{}.mvpack", pack_id, safe_ver));
+        let out_name = build_export_mvpack_filename(
+            req.output_filename.as_deref(),
+            &req.name,
+            &safe_ver,
+            &pack_id,
+        );
+        let out_file = desktop.join(out_name);
         if out_file.is_file() {
             let _ = fs::remove_file(&out_file);
         }

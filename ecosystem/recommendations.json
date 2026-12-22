@@ -1,10 +1,11 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "updated_at": "2026-12-22",
   "groups": [
     {
       "id": "st-plugins",
       "label": "酒馆插件",
+      "kind": "sillytavern",
       "subCategories": [
         { "id": "core", "label": "必备核心" },
         { "id": "memory", "label": "记忆增强" },
@@ -43,6 +44,48 @@
           "summary": "精致优雅的酒馆全界面美化主题，兼顾桌面端与移动端视觉质感与阅读体验。",
           "pinned": false,
           "tags": ["界面美化", "主题"]
+        }
+      ]
+    },
+    {
+      "id": "comfyui-plugins",
+      "label": "ComfyUI 插件",
+      "kind": "comfyui",
+      "subCategories": [
+        { "id": "core", "label": "生图必备" },
+        { "id": "tools", "label": "效率管理" }
+      ],
+      "items": [
+        {
+          "id": "comfyui-snapref-moss",
+          "name": "SnapRef-Moss 角色参考插件",
+          "author": "0ppxnhximxr",
+          "avatar": "",
+          "subCategory": "core",
+          "url": "https://huggingface.co/0ppxnhximxr/SnapRef-Moss-PRE1",
+          "summary": "MOSS-Image 单/多图角色一致性参考核心节点（零额外依赖）。原作者托管于 HuggingFace，已封装便于国内一键装入 custom_nodes。",
+          "pinned": true,
+          "tags": ["MOSS必备", "免依赖封装"],
+          "installType": "zip",
+          "folderName": "ComfyUI-SnapRef-Moss",
+          "zipUrl": "https://raw.githubusercontent.com/shuoshuo1234/moondock/main/ecosystem/comfyui-nodes/ComfyUI-SnapRef-Moss.zip",
+          "version": "0.1.0",
+          "ensureModelsSubdir": "snapref_moss"
+        },
+        {
+          "id": "comfyui-manager",
+          "name": "ComfyUI-Manager 插件管理器",
+          "author": "ltdrdata",
+          "avatar": "",
+          "subCategory": "tools",
+          "url": "https://github.com/ltdrdata/ComfyUI-Manager",
+          "summary": "ComfyUI 社区最常用的节点管理器，支持补全缺失节点与一键管理扩展；直连作者 GitHub 安装并支持检测更新。",
+          "pinned": false,
+          "tags": ["GitHub直连", "可检测更新"],
+          "installType": "github",
+          "folderName": "ComfyUI-Manager",
+          "githubRepo": "ltdrdata/ComfyUI-Manager",
+          "branch": "main"
         }
       ]
     }

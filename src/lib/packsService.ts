@@ -81,6 +81,7 @@ export interface ExportPackRequest {
   selected_rel_paths: string[];
   save_to_local?: boolean;
   voice_password?: string | null;
+  output_filename?: string | null;
 }
 
 export interface ExportPackResult {
@@ -164,12 +165,14 @@ export async function readPackAssetDataUrl(
 
 export async function exportExistingPack(
   rootDir: string,
-  packId: string
+  packId: string,
+  outputFilename?: string | null
 ): Promise<ExportPackResult> {
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<ExportPackResult>("export_existing_pack", {
     rootDir,
     packId,
+    outputFilename: outputFilename?.trim() || null,
   });
 }
 

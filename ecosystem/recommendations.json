@@ -23,26 +23,26 @@
           "tags": ["官方必备", "语音+音效+立绘"]
         },
         {
-          "id": "st-memory-summary",
-          "name": "剧情摘要与长期记忆",
-          "author": "社区维护",
+          "id": "sillytavern-horae",
+          "name": "时光记忆 Horae",
+          "author": "SenriYuki",
           "avatar": "",
           "subCategory": "memory",
-          "url": "https://github.com/SillyTavern/SillyTavern-Summarize",
-          "summary": "长对话自动压缩前情提要，降低上下文 token 消耗并保持角色人设稳定。",
+          "url": "https://github.com/SenriYuki/SillyTavern-Horae",
+          "summary": "结构化时间线与角色档案记忆管理插件，支持与月声自动识别角色性别与年龄段无缝联动。",
           "pinned": false,
-          "tags": ["记忆", "长对话"]
+          "tags": ["记忆管理", "月声联动"]
         },
         {
-          "id": "st-ui-themes",
-          "name": "酒馆沉浸式界面美化",
-          "author": "社区维护",
+          "id": "sillytavern-moonlitechoes-theme",
+          "name": "MoonlitEchoes 月光回响主题",
+          "author": "RivelleDays",
           "avatar": "",
           "subCategory": "ui",
-          "url": "https://github.com/SillyTavern/SillyTavern",
-          "summary": "优化聊天排版、气泡留白与移动端触控体验，配合月声立绘舞台更干净。",
+          "url": "https://github.com/RivelleDays/SillyTavern-MoonlitEchoesTheme",
+          "summary": "精致优雅的酒馆全界面美化主题，兼顾桌面端与移动端视觉质感与阅读体验。",
           "pinned": false,
-          "tags": ["美化", "移动端友好"]
+          "tags": ["界面美化", "主题"]
         }
       ]
     }

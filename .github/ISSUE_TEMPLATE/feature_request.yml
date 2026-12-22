@@ -1,0 +1,13 @@
+name: 功能建议
+description: 提出新功能想法、体验优化或模型/插件推荐
+title: "[建议] "
+labels: ["enhancement", "moondock"]
+body:
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议内容
+      description: 描述你希望新增或改进的功能，以及使用场景
+      placeholder: 希望可以支持...
+    validations:
+      required: true

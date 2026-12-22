@@ -3,6 +3,7 @@ import type { UpdateBadgeState } from "./Sidebar";
 
 interface StatusBarProps {
   ttsState: "stopped" | "starting" | "running";
+  partialRunning?: boolean;
   ttsPort: number;
   comfyConnected: boolean;
   appVersion?: string;
@@ -13,6 +14,7 @@ interface StatusBarProps {
 
 export const StatusBar: React.FC<StatusBarProps> = ({
   ttsState,
+  partialRunning = false,
   ttsPort,
   comfyConnected,
   appVersion = "0.1.0",
@@ -25,6 +27,8 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       ? "bg-emerald-400"
       : ttsState === "starting"
       ? "bg-amber-400 animate-pulse"
+      : partialRunning
+      ? "bg-amber-400"
       : "bg-zinc-600";
 
   const ttsText =
@@ -32,6 +36,8 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       ? `TTS 运行中 :${ttsPort}`
       : ttsState === "starting"
       ? "TTS 启动中..."
+      : partialRunning
+      ? "TTS 部分运行"
       : "TTS 已停止";
 
   const pillClass =

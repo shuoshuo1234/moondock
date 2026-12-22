@@ -6,9 +6,11 @@ import {
   Sparkles,
   Package,
   Cpu,
+  Compass,
   Terminal,
   Settings,
   HeartHandshake,
+  ArrowUpRight,
 } from "lucide-react";
 import { cn } from "../lib/utils";
 
@@ -19,6 +21,7 @@ export type NavTab =
   | "studio"
   | "packs"
   | "engines"
+  | "recommendations"
   | "console"
   | "support"
   | "settings";
@@ -32,6 +35,9 @@ interface SidebarProps {
   galleryCount: number;
   voiceCount: number;
   updateBadge?: UpdateBadgeState;
+  updateStatusLabel?: string;
+  packUpdateCount?: number;
+  onOpenUpdates?: () => void;
   supportHasUnread?: boolean;
 }
 
@@ -46,6 +52,7 @@ const PRIMARY_ITEMS: Array<{
   { id: "studio", label: "生图台", icon: Sparkles },
   { id: "packs", label: "资源包", icon: Package },
   { id: "engines", label: "引擎与扩展", icon: Cpu },
+  { id: "recommendations", label: "推荐", icon: Compass },
   { id: "console", label: "运行日志", icon: Terminal },
 ];
 
@@ -56,18 +63,42 @@ export const Sidebar: React.FC<SidebarProps> = ({
   galleryCount,
   voiceCount,
   updateBadge = null,
+  updateStatusLabel = "",
+  packUpdateCount = 0,
+  onOpenUpdates,
   supportHasUnread = false,
 }) => {
-  const settingsDotClass =
-    updateBadge === "ready"
+  const showUpdatePill = Boolean(updateBadge) || packUpdateCount > 0;
+  const updatePillText = updateBadge
+    ? updateStatusLabel ||
+      (updateBadge === "ready"
+        ? "更新就绪"
+        : updateBadge === "downloading"
+        ? "正在下载更新"
+        : updateBadge === "error"
+        ? "更新异常"
+        : "发现新版本")
+    : `资源包有 ${packUpdateCount} 项更新`;
+
+  const updatePillDot = updateBadge
+    ? updateBadge === "ready"
       ? "bg-emerald-400"
       : updateBadge === "downloading"
       ? "bg-sky-400 animate-pulse"
-      : updateBadge === "available"
-      ? "bg-amber-400"
       : updateBadge === "error"
       ? "bg-rose-400"
-      : "";
+      : "bg-amber-400"
+    : "bg-emerald-400";
+
+  const handleUpdatePillClick = () => {
+    if (updateBadge && onOpenUpdates) {
+      onOpenUpdates();
+    } else if (packUpdateCount > 0) {
+      onSelect("packs");
+    } else {
+      onSelect("settings");
+    }
+  };
 
   return (
     <aside className="w-[208px] shrink-0 bg-[#111113] border-r border-white/[0.06] flex flex-col justify-between py-3 px-2.5 select-none">
@@ -119,7 +150,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </nav>
       </div>
 
-      <div className="pt-3 border-t border-white/[0.06] space-y-0.5">
+      <div className="pt-3 border-t border-white/[0.06] space-y-1">
+        {/* 方案 A：极简左下角更新胶囊 —— 平时隐身，有软件或资源包更新时浮现 */}
+        {showUpdatePill && (
+          <button
+            type="button"
+            onClick={handleUpdatePillClick}
+            className="w-full mb-1.5 h-8 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] flex items-center justify-between gap-2 text-[11px] text-zinc-200 transition-colors"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <span className={cn("w-1.5 h-1.5 rounded-full shrink-0", updatePillDot)} />
+              <span className="truncate">{updatePillText}</span>
+            </span>
+            <ArrowUpRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => onSelect("settings")}
@@ -139,20 +185,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             />
             设置
           </span>
-          {updateBadge && (
-            <span
-              className={cn("w-2 h-2 rounded-full", settingsDotClass)}
-              title={
-                updateBadge === "ready"
-                  ? "更新已就绪，点击设置应用"
-                  : updateBadge === "downloading"
-                  ? "正在下载更新"
-                  : updateBadge === "available"
-                  ? "检测到新版本"
-                  : "更新异常"
-              }
-            />
-          )}
         </button>
 
         <button

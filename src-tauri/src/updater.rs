@@ -154,7 +154,7 @@ impl Sha256 {
     }
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
+pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
     let file = File::open(path).map_err(|e| format!("打开文件校验失败 {}: {}", path.display(), e))?;
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut hasher = Sha256::new();

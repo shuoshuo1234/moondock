@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import { motion } from "motion/react";
 import {
   LogoConfig,
@@ -11,6 +11,7 @@ export type MarkStatus =
   | "idle"
   | "loading"
   | "running"
+  | "settle"
   | "drop"
   | "drop-active"
   | "docked";
@@ -30,6 +31,11 @@ export const MoonDockMark: React.FC<MoonDockMarkProps> = ({
 }) => {
   const globalConfig = useLogoConfig();
   const cfg = config ?? globalConfig;
+  const prevStatusRef = useRef<MarkStatus>(status);
+  const settledToIdle = prevStatusRef.current === "settle" && status === "idle";
+  useEffect(() => {
+    prevStatusRef.current = status;
+  }, [status]);
 
   // 严格锁定几何圆心在 viewBox (24x24) 正中心 (12, 12)
   const cx = 12;
@@ -127,6 +133,10 @@ export const MoonDockMark: React.FC<MoonDockMarkProps> = ({
         animate={
           status === "loading"
             ? { rotate: 360, scale: 1 }
+            : status === "running"
+            ? { rotate: 360, scale: 1 }
+            : status === "settle"
+            ? { rotate: [0, 720], scale: 1 }
             : status === "docked"
             ? { rotate: 0, scale: [1.05, 0.96, 1] }
             : status === "drop-active"
@@ -139,10 +149,26 @@ export const MoonDockMark: React.FC<MoonDockMarkProps> = ({
                 rotate: { repeat: Infinity, duration: 1.35, ease: "linear" },
                 scale: { type: "spring", stiffness: 280, damping: 24 },
               }
+            : status === "running"
+            ? {
+                rotate: { repeat: Infinity, duration: 2.6, ease: "linear" },
+                scale: { type: "spring", stiffness: 280, damping: 24 },
+              }
+            : status === "settle"
+            ? {
+                rotate: { duration: 3.2, ease: [0.12, 0.92, 0.22, 1] },
+                scale: { type: "spring", stiffness: 280, damping: 24 },
+              }
             : status === "docked"
             ? {
                 scale: { duration: 0.42, ease: [0.22, 1, 0.36, 1] },
                 rotate: { type: "spring", stiffness: 260, damping: 24 },
+              }
+            : settledToIdle
+            ? {
+                // 720° 与 0° 视觉完全重合，直接瞬时归零，杜绝弹簧倒转两圈
+                rotate: { duration: 0 },
+                scale: { type: "spring", stiffness: 280, damping: 24 },
               }
             : {
                 type: "spring",
@@ -168,11 +194,15 @@ export const MoonDockMark: React.FC<MoonDockMarkProps> = ({
           animate={
             status === "loading"
               ? { pathLength: [0.92, 0.58, 0.92] }
+              : status === "settle"
+              ? { pathLength: [0.76, 1] }
               : { pathLength: 1 }
           }
           transition={
             status === "loading"
               ? { repeat: Infinity, duration: 1.35, ease: "easeInOut" }
+              : status === "settle"
+              ? { duration: 2.4, ease: [0.16, 1, 0.3, 1] }
               : { type: "spring", stiffness: 300, damping: 26 }
           }
         />

@@ -1,3 +1,5 @@
+import { getEffectiveModelPath } from "./imageModelsCatalog";
+
 export interface ComfySizePreset {
   id: string;
   label: string;
@@ -177,6 +179,24 @@ export function buildDefaultMossWorkflow(options: {
   loraStrength2?: number;
 }): Record<string, unknown> {
   const preset = getMossWorkflowPreset(options.workflowPreset);
+  const unetPath = getEffectiveModelPath(
+    "moss-unet-int8",
+    "moss\\moss_image_sft_int8_convrot.safetensors"
+  );
+  const clipPath = getEffectiveModelPath(
+    "moss-clip-qwen",
+    "qwen3.5_9b_w4a8_gptq.safetensors"
+  );
+  const vaePath = getEffectiveModelPath(
+    "moss-vae-flux2",
+    "flux2-vae.safetensors"
+  );
+  const snaprefPath = getEffectiveModelPath(
+    "moss-snapref-pre1",
+    "snapref_moss_v1_pre1.safetensors"
+  );
+  const speedLoraId = preset.id === "4step" ? "moss-lora-4step" : "moss-lora-2step";
+  const speedLoraPath = getEffectiveModelPath(speedLoraId, preset.loraName);
 
   const workflow: Record<string, any> = {
     "1": {
@@ -196,7 +216,7 @@ export function buildDefaultMossWorkflow(options: {
     },
     "4": {
       inputs: {
-        clip_name: "qwen3.5_9b_w4a8_gptq.safetensors",
+        clip_name: clipPath,
         type: "moss_image",
         device: "default",
       },
@@ -204,7 +224,7 @@ export function buildDefaultMossWorkflow(options: {
       _meta: { title: "Load MOSS text encoder (Qwen3.5 9B)" },
     },
     "5": {
-      inputs: { vae_name: "flux2-vae.safetensors" },
+      inputs: { vae_name: vaePath },
       class_type: "VAELoader",
       _meta: { title: "Load MOSS VAE (FLUX.2, small decoder)" },
     },
@@ -215,7 +235,7 @@ export function buildDefaultMossWorkflow(options: {
     },
     "7": {
       inputs: {
-        adapter: "snapref_moss_v1_pre1.safetensors",
+        adapter: snaprefPath,
         reference_1: "none",
         strength: options.hasReference ? options.strength ?? 1 : 1,
         fidelity: options.hasReference ? options.fidelity ?? 1 : 1,
@@ -234,7 +254,7 @@ export function buildDefaultMossWorkflow(options: {
     },
     "8": {
       inputs: {
-        lora_name: preset.loraName,
+        lora_name: speedLoraPath,
         strength_model: 1,
         model: ["17", 0],
       },
@@ -279,7 +299,7 @@ export function buildDefaultMossWorkflow(options: {
     },
     "17": {
       inputs: {
-        unet_name: "moss\\moss_image_sft_int8_convrot.safetensors",
+        unet_name: unetPath,
         weight_dtype: "default",
       },
       class_type: "UNETLoader",

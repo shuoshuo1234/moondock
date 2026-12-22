@@ -1,6 +1,12 @@
 mod data_hub;
+mod env_bootstrap;
+mod image_models;
+mod model_downloader;
+mod pack_publisher;
+mod packs;
 mod support;
 mod updater;
+mod voice_obfuscator;
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -8,10 +14,13 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -124,6 +133,10 @@ fn infer_log_level(line: &str, is_stderr: bool) -> &'static str {
     }
 }
 
+fn is_noisy_health_access_log(line: &str) -> bool {
+    line.contains("\"GET /health HTTP/1.") && line.contains(" 200 ")
+}
+
 fn spawn_pipe_reader<R: Read + Send + 'static>(
     app: AppHandle,
     reader: R,
@@ -140,7 +153,7 @@ fn spawn_pipe_reader<R: Read + Send + 'static>(
                 Ok(_) => {
                     let text = String::from_utf8_lossy(&raw_line);
                     let trimmed = text.trim();
-                    if trimmed.is_empty() {
+                    if trimmed.is_empty() || is_noisy_health_access_log(trimmed) {
                         continue;
                     }
                     let level = infer_log_level(trimmed, is_stderr);
@@ -323,10 +336,22 @@ fn http_health_ok(port: u16, timeout_ms: u64) -> bool {
     (200..300).contains(&status_code)
 }
 
+fn tcp_port_open(port: u16, timeout_ms: u64) -> bool {
+    let addr_str = format!("127.0.0.1:{}", port);
+    let Ok(mut addrs) = addr_str.to_socket_addrs() else {
+        return false;
+    };
+    let Some(addr) = addrs.next() else {
+        return false;
+    };
+    TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms)).is_ok()
+}
+
 pub(crate) fn probe_service_status() -> ServiceStatusResult {
+    // 常规 5 秒状态轮询仅做轻量 TCP 端口探测，避免向侧车/后端高频发送 HTTP /health 刷屏日志
     ServiceStatusResult {
-        backend_running: http_health_ok(BACKEND_PORT, 600),
-        sidecar_running: http_health_ok(SIDECAR_PORT, 600),
+        backend_running: tcp_port_open(BACKEND_PORT, 350),
+        sidecar_running: tcp_port_open(SIDECAR_PORT, 350),
         backend_port: BACKEND_PORT,
         sidecar_port: SIDECAR_PORT,
     }
@@ -531,16 +556,118 @@ async fn get_service_status() -> ServiceStatusResult {
         })
 }
 
+fn check_firewall_7881(root: &Path) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        let check_script = root.join("_checkfw.ps1");
+        let mut cmd = Command::new("powershell.exe");
+        if check_script.is_file() {
+            cmd.args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                &check_script.to_string_lossy(),
+            ]);
+        } else {
+            cmd.args([
+                "-NoProfile",
+                "-Command",
+                "$found=$false; foreach($r in Get-NetFirewallRule -Direction Inbound -Action Allow -Enabled True -ErrorAction SilentlyContinue){ $pf=$r|Get-NetFirewallPortFilter -ErrorAction SilentlyContinue; if($pf -and ($pf.Protocol -eq 'TCP' -or $pf.Protocol -eq '6') -and ($pf.LocalPort -contains '7881')){ $found=$true; break } }; if($found){'yes'}else{'no'}",
+            ]);
+        }
+        configure_hidden_command(&mut cmd);
+        if let Ok(output) = cmd.output() {
+            let result = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if result == "yes" || result == "yes-any" {
+                return result;
+            }
+        }
+        return "no".to_string();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = root;
+        "yes".to_string()
+    }
+}
+
+fn ensure_firewall_allowed_sync(app: &AppHandle, root: &Path) -> Result<String, String> {
+    let status_before = check_firewall_7881(root);
+    if status_before == "yes" || status_before == "yes-any" {
+        return Ok("Windows 防火墙 (TCP 7881) 已放行".to_string());
+    }
+
+    let fw_script = root.join("_firewall.ps1");
+    emit_service_log(app, "info", "检测到 7881 防火墙未放行，正在请求管理员权限自动放行...");
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("powershell.exe");
+        if fw_script.is_file() {
+            let script_path = fw_script.to_string_lossy().replace('\'', "''");
+            let ps_cmd = format!(
+                "Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{}'",
+                script_path
+            );
+            cmd.args(["-NoProfile", "-Command", &ps_cmd]);
+        } else {
+            let ps_cmd = "Start-Process -FilePath 'netsh.exe' -Verb RunAs -Wait -ArgumentList 'advfirewall','firewall','add','rule','name=MoonVoice-LAN-7881','dir=in','action=allow','protocol=TCP','localport=7881','remoteip=localsubnet'";
+            cmd.args(["-NoProfile", "-Command", ps_cmd]);
+        }
+        configure_hidden_command(&mut cmd);
+        let status = cmd
+            .status()
+            .map_err(|e| format!("拉起 UAC 提权失败: {}", e))?;
+        if !status.success() {
+            return Err("管理员授权被取消或执行失败".to_string());
+        }
+
+        let after = check_firewall_7881(root);
+        if after == "yes" || after == "yes-any" {
+            emit_service_log(app, "info", "Windows 防火墙 7881 端口入站规则已放行");
+            return Ok("已放行 Windows 防火墙 (TCP 7881)".to_string());
+        }
+        return Err("防火墙检测仍显示未放行，请确认已同意 UAC 提权".to_string());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = fw_script;
+        Ok("已放行防火墙".to_string())
+    }
+}
+
+#[tauri::command]
+async fn check_firewall_status(root_dir: String) -> String {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = PathBuf::from(root_dir.trim());
+        check_firewall_7881(&root)
+    })
+    .await
+    .unwrap_or_else(|_| "no".to_string())
+}
+
 #[tauri::command]
 async fn start_voice_service(
     app: AppHandle,
     root_dir: String,
     lan_mode: bool,
+    auto_firewall: Option<bool>,
 ) -> Result<ServiceStatusResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = PathBuf::from(root_dir.trim());
         if !root.is_dir() {
             return Err(format!("MoonVoice 根目录不存在: {}", root.display()));
+        }
+        if lan_mode && auto_firewall.unwrap_or(true) {
+            if let Err(err) = ensure_firewall_allowed_sync(&app, &root) {
+                emit_service_log(
+                    &app,
+                    "warn",
+                    format!("自动放行防火墙未完成（不影响本机运行）：{}", err),
+                );
+            }
         }
         spawn_and_wait_backend(&app, &root)?;
         spawn_and_wait_sidecar(&app, &root, lan_mode)?;
@@ -584,15 +711,147 @@ async fn restart_voice_backend(
     .map_err(|e| format!("重启任务执行失败: {}", e))?
 }
 
+fn is_non_lan_or_tunnel_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    // 127.0.0.0/8 loopback, 0.0.0.0/8, 169.254.0.0/16 APIPA
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_link_local() {
+        return true;
+    }
+    // 198.18.0.0/15 (Clash/Mihomo/FlClash TUN Fake-IP 网段)
+    if o[0] == 198 && (o[1] == 18 || o[1] == 19) {
+        return true;
+    }
+    // 100.64.0.0/10 (Tailscale / CGNAT)
+    if o[0] == 100 && (o[1] & 0b1100_0000) == 64 {
+        return true;
+    }
+    false
+}
+
+fn is_virtual_interface_alias(alias: &str) -> bool {
+    let lower = alias.to_ascii_lowercase();
+    for kw in [
+        "clash",
+        "mihomo",
+        "wintun",
+        "tun",
+        "tap",
+        "tailscale",
+        "zerotier",
+        "wireguard",
+        "vethernet",
+        "wsl",
+        "hyper-v",
+        "vmware",
+        "virtualbox",
+        "vbox",
+        "docker",
+        "bluetooth",
+        "loopback",
+        "npcap",
+    ] {
+        if lower.contains(kw) {
+            return true;
+        }
+    }
+    alias.contains("蓝牙") || alias.contains("本地连接*")
+}
+
+fn score_lan_candidate(alias: &str, ip: std::net::Ipv4Addr, prefix_origin: &str) -> Option<i32> {
+    if is_non_lan_or_tunnel_ipv4(ip) || is_virtual_interface_alias(alias) {
+        return None;
+    }
+    let o = ip.octets();
+    let mut score: i32 = 0;
+
+    // 私有局域网段优先
+    if o[0] == 192 && o[1] == 168 {
+        // 避开 Windows 移动热点 ICS 默认网段 (192.168.137.1) 与 VirtualBox (192.168.56.x)
+        if (o[2] == 137 && o[3] == 1) || o[2] == 56 {
+            score += 5;
+        } else {
+            score += 45;
+        }
+    } else if o[0] == 10 {
+        score += 35;
+    } else if o[0] == 172 && (16..=31).contains(&o[1]) {
+        score += 25;
+    } else {
+        score += 5;
+    }
+
+    if prefix_origin.eq_ignore_ascii_case("Dhcp") {
+        score += 40;
+    } else if prefix_origin.eq_ignore_ascii_case("Manual") {
+        score += 10;
+    }
+
+    let lower = alias.to_ascii_lowercase();
+    if lower.contains("wlan")
+        || lower.contains("wi-fi")
+        || lower.contains("wifi")
+        || lower.contains("ethernet")
+        || alias.contains("以太网")
+        || alias.contains("无线")
+    {
+        score += 15;
+    }
+
+    Some(score)
+}
+
+#[cfg(target_os = "windows")]
+fn detect_windows_physical_lan_ip() -> Option<String> {
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-Command",
+        "Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -ne '127.0.0.1' -and $_.AddressState -eq 'Preferred' } | ForEach-Object { \"$($_.InterfaceAlias)|$($_.IPAddress)|$($_.PrefixOrigin)\" }",
+    ]);
+    configure_hidden_command(&mut cmd);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut best: Option<(i32, String)> = None;
+    for line in text.lines() {
+        let parts: Vec<&str> = line.trim().split('|').collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let alias = parts[0].trim();
+        let ip_str = parts[1].trim();
+        let origin = parts[2].trim();
+        let Ok(ip) = ip_str.parse::<std::net::Ipv4Addr>() else {
+            continue;
+        };
+        if let Some(score) = score_lan_candidate(alias, ip, origin) {
+            if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+                best = Some((score, ip.to_string()));
+            }
+        }
+    }
+    best.map(|(_, ip)| ip)
+}
+
 #[tauri::command]
 fn get_lan_ip() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(ip) = detect_windows_physical_lan_ip() {
+            return ip;
+        }
+    }
+
     for target in ["8.8.8.8:80", "223.5.5.5:80", "114.114.114.114:80"] {
         if let Ok(socket) = UdpSocket::bind("0.0.0.0:0") {
             if socket.connect(target).is_ok() {
                 if let Ok(local) = socket.local_addr() {
-                    let ip = local.ip();
-                    if ip.is_ipv4() && !ip.is_loopback() {
-                        return ip.to_string();
+                    if let std::net::IpAddr::V4(v4) = local.ip() {
+                        if !is_non_lan_or_tunnel_ipv4(v4) {
+                            return v4.to_string();
+                        }
                     }
                 }
             }
@@ -661,63 +920,73 @@ async fn allow_firewall(app: AppHandle, root_dir: String) -> Result<String, Stri
 }
 
 #[tauri::command]
-fn audit_comfyui(args: ComfyAuditArgs) -> ComfyAuditResult {
-    let origin = args.origin.trim().trim_end_matches('/').to_string();
-    let stats = match http_get_json(&origin, "/system_stats", 3500) {
-        Ok(v) => v,
-        Err(err) => {
-            return ComfyAuditResult {
-                reachable: false,
-                gpu_name: None,
-                error: Some(err),
-                nodes: Vec::new(),
-            };
-        }
-    };
-
-    let gpu_name = stats
-        .get("devices")
-        .and_then(|d| d.as_array())
-        .and_then(|arr| arr.first())
-        .and_then(|dev| dev.get("name"))
-        .and_then(|n| n.as_str())
-        .map(|s| s.to_string())
-        .or_else(|| {
-            stats
-                .get("system")
-                .and_then(|s| s.get("os"))
-                .and_then(|o| o.as_str())
-                .map(|s| s.to_string())
-        });
-
-    let mut nodes_out = Vec::with_capacity(args.nodes.len());
-    for class_type in args.nodes {
-        let endpoint = format!("/object_info/{}", class_type);
-        match http_get_json(&origin, &endpoint, 3500) {
-            Ok(json) => {
-                let exists = json.get(&class_type).is_some();
-                nodes_out.push(ComfyNodeAudit {
-                    class_type,
-                    exists,
-                    error: None,
-                });
-            }
+async fn audit_comfyui(args: ComfyAuditArgs) -> ComfyAuditResult {
+    tauri::async_runtime::spawn_blocking(move || {
+        let origin = args.origin.trim().trim_end_matches('/').to_string();
+        let timeout_ms = if args.nodes.is_empty() { 800 } else { 3500 };
+        let stats = match http_get_json(&origin, "/system_stats", timeout_ms) {
+            Ok(v) => v,
             Err(err) => {
-                nodes_out.push(ComfyNodeAudit {
-                    class_type,
-                    exists: false,
+                return ComfyAuditResult {
+                    reachable: false,
+                    gpu_name: None,
                     error: Some(err),
-                });
+                    nodes: Vec::new(),
+                };
+            }
+        };
+
+        let gpu_name = stats
+            .get("devices")
+            .and_then(|d| d.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|dev| dev.get("name"))
+            .and_then(|n| n.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| {
+                stats
+                    .get("system")
+                    .and_then(|s| s.get("os"))
+                    .and_then(|o| o.as_str())
+                    .map(|s| s.to_string())
+            });
+
+        let mut nodes_out = Vec::with_capacity(args.nodes.len());
+        for class_type in args.nodes {
+            let endpoint = format!("/object_info/{}", class_type);
+            match http_get_json(&origin, &endpoint, 3500) {
+                Ok(json) => {
+                    let exists = json.get(&class_type).is_some();
+                    nodes_out.push(ComfyNodeAudit {
+                        class_type,
+                        exists,
+                        error: None,
+                    });
+                }
+                Err(err) => {
+                    nodes_out.push(ComfyNodeAudit {
+                        class_type,
+                        exists: false,
+                        error: Some(err),
+                    });
+                }
             }
         }
-    }
 
-    ComfyAuditResult {
-        reachable: true,
-        gpu_name,
-        error: None,
-        nodes: nodes_out,
-    }
+        ComfyAuditResult {
+            reachable: true,
+            gpu_name,
+            error: None,
+            nodes: nodes_out,
+        }
+    })
+    .await
+    .unwrap_or(ComfyAuditResult {
+        reachable: false,
+        gpu_name: None,
+        error: Some("体检任务异常".to_string()),
+        nodes: Vec::new(),
+    })
 }
 
 fn collect_model_files(dir: &Path, base_dir: &Path, out: &mut Vec<(String, PathBuf, u64)>) {
@@ -748,7 +1017,20 @@ fn collect_model_files(dir: &Path, base_dir: &Path, out: &mut Vec<(String, PathB
 }
 
 #[tauri::command]
-fn scan_voice_models(root_dir: String) -> VoiceScanResult {
+async fn scan_voice_models(root_dir: String) -> VoiceScanResult {
+    tauri::async_runtime::spawn_blocking(move || scan_voice_models_sync(root_dir))
+        .await
+        .unwrap_or_else(|_| VoiceScanResult {
+            root_dir: String::new(),
+            models_dir: String::new(),
+            server_json_path: None,
+            active_model_path: None,
+            models: Vec::new(),
+            error: Some("扫描任务异常".to_string()),
+        })
+}
+
+fn scan_voice_models_sync(root_dir: String) -> VoiceScanResult {
     let root = PathBuf::from(root_dir.trim());
     if !root.exists() {
         return VoiceScanResult {
@@ -858,19 +1140,262 @@ fn select_voice_model(root_dir: String, model_rel_path: String) -> Result<String
     Ok(normalized)
 }
 
+#[derive(Serialize)]
+struct DetectedRootResult {
+    root_dir: String,
+    is_portable: bool,
+    has_backend: bool,
+    has_sidecar: bool,
+    source: String,
+}
+
+fn has_backend_binary(root: &Path) -> bool {
+    root.join("backend")
+        .join("runtime")
+        .join("audiocpp_server.exe")
+        .is_file()
+}
+
+fn has_sidecar_binary(root: &Path) -> bool {
+    root.join("sidecar")
+        .join("moonvoice-sidecar.exe")
+        .is_file()
+}
+
+#[tauri::command]
+fn detect_default_voice_root(saved_root: Option<String>) -> DetectedRootResult {
+    // 1. 便携绿色整合包优先：检查 MoonDock.exe 同级目录及其父目录
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            let candidates = [Some(exe_dir), exe_dir.parent()];
+            for cand in candidates.into_iter().flatten() {
+                let hb = has_backend_binary(cand);
+                let hs = has_sidecar_binary(cand);
+                if hb || hs {
+                    return DetectedRootResult {
+                        root_dir: cand.to_string_lossy().to_string(),
+                        is_portable: true,
+                        has_backend: hb,
+                        has_sidecar: hs,
+                        source: "portable".to_string(),
+                    };
+                }
+            }
+        }
+    }
+
+    // 2. 用户之前保存的有效目录
+    if let Some(saved) = saved_root.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(saved);
+        let hb = has_backend_binary(&p);
+        let hs = has_sidecar_binary(&p);
+        if p.is_dir() && (hb || hs) {
+            return DetectedRootResult {
+                root_dir: p.to_string_lossy().to_string(),
+                is_portable: false,
+                has_backend: hb,
+                has_sidecar: hs,
+                source: "saved".to_string(),
+            };
+        }
+    }
+
+    // 3. 常见历史/默认安装路径兜底
+    let mut fallbacks: Vec<PathBuf> = vec![
+        PathBuf::from(r"E:\C\MoonVoice"),
+        PathBuf::from(r"D:\MoonVoice"),
+        PathBuf::from(r"C:\MoonVoice"),
+    ];
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        if !profile.trim().is_empty() {
+            fallbacks.push(PathBuf::from(profile).join("MoonVoice"));
+        }
+    }
+    for cand in fallbacks {
+        if cand.is_dir() {
+            let hb = has_backend_binary(&cand);
+            let hs = has_sidecar_binary(&cand);
+            if hb || hs {
+                return DetectedRootResult {
+                    root_dir: cand.to_string_lossy().to_string(),
+                    is_portable: false,
+                    has_backend: hb,
+                    has_sidecar: hs,
+                    source: "auto_detected".to_string(),
+                };
+            }
+        }
+    }
+
+    // 4. 均未发现时，优先返回用户已保存值，否则返回可执行文件同级目录
+    if let Some(saved) = saved_root.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return DetectedRootResult {
+            root_dir: saved.to_string(),
+            is_portable: false,
+            has_backend: false,
+            has_sidecar: false,
+            source: "fallback_saved".to_string(),
+        };
+    }
+
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from(r"D:\MoonVoice"));
+
+    DetectedRootResult {
+        root_dir: exe_dir.to_string_lossy().to_string(),
+        is_portable: true,
+        has_backend: false,
+        has_sidecar: false,
+        source: "fallback_exe_dir".to_string(),
+    }
+}
+
+static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(true);
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+fn hide_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.hide();
+    }
+}
+
+#[tauri::command]
+fn set_close_to_tray(enabled: bool) {
+    CLOSE_TO_TRAY.store(enabled, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn get_close_to_tray() -> bool {
+    CLOSE_TO_TRAY.load(Ordering::SeqCst)
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    QUITTING.store(true, Ordering::SeqCst);
+    stop_managed_sidecar();
+    stop_managed_backend();
+    app.exit(0);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let show_item = MenuItem::with_id(app, "tray_show", "显示 MoonDock", true, None::<&str>)?;
+            let hide_item = MenuItem::with_id(app, "tray_hide", "隐藏到托盘", true, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let quit_item = MenuItem::with_id(
+                app,
+                "tray_quit",
+                "退出 MoonDock（停止服务）",
+                true,
+                None::<&str>,
+            )?;
+            let menu = Menu::with_items(app, &[&show_item, &hide_item, &sep, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("moondock-tray")
+                .tooltip("MoonDock · 月坞")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "tray_show" => show_main_window(app),
+                    "tray_hide" => hide_main_window(app),
+                    "tray_quit" => {
+                        QUITTING.store(true, Ordering::SeqCst);
+                        stop_managed_sidecar();
+                        stop_managed_backend();
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_main_window(tray.app_handle());
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+
+            let _tray = tray_builder.build(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if !QUITTING.load(Ordering::SeqCst) && CLOSE_TO_TRAY.load(Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    stop_managed_sidecar();
+                    stop_managed_backend();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             audit_comfyui,
+            detect_default_voice_root,
+            set_close_to_tray,
+            get_close_to_tray,
+            quit_app,
             scan_voice_models,
             select_voice_model,
+            model_downloader::list_voice_model_catalog,
+            model_downloader::get_model_download_status,
+            model_downloader::start_voice_model_download,
+            model_downloader::cancel_voice_model_download,
+            model_downloader::clear_model_download_part,
+            env_bootstrap::get_env_bootstrap_status,
+            env_bootstrap::start_env_bootstrap,
+            env_bootstrap::cancel_env_bootstrap,
+            image_models::pick_comfyui_dir,
+            image_models::pick_comfy_model_file,
+            image_models::scan_comfy_models,
+            image_models::get_image_model_download_status,
+            image_models::start_image_model_download,
+            image_models::cancel_image_model_download,
+            image_models::clear_image_model_part,
+            image_models::fetch_ecosystem_json,
+            image_models::fetch_bilibili_up_info,
+            image_models::search_online_models,
+            packs::list_resource_packs,
+            packs::toggle_resource_pack,
+            packs::delete_resource_pack,
+            packs::inspect_resource_pack,
+            packs::read_pack_asset_data_url,
+            packs::export_existing_pack,
+            packs::update_local_pack_meta,
+            packs::import_dropped_files,
+            packs::pick_import_pack_files,
+            packs::list_exportable_local_assets,
+            packs::export_resource_pack,
+            pack_publisher::publish_pack_to_github,
+            pack_publisher::check_pack_updates,
+            pack_publisher::apply_pack_update,
+            voice_obfuscator::unlock_pack_voice_names,
+            data_hub::move_scene_audio_track,
             get_service_status,
             start_voice_service,
             stop_voice_service,
             restart_voice_backend,
             get_lan_ip,
+            check_firewall_status,
             allow_firewall,
             updater::get_app_version,
             updater::get_updater_state,
@@ -882,6 +1407,7 @@ pub fn run() {
             data_hub::load_local_gallery,
             data_hub::load_local_voices,
             data_hub::load_local_scene_audios,
+            data_hub::load_local_styles,
             data_hub::read_data_media_data_url,
             data_hub::create_local_gallery_folder,
             data_hub::rename_local_gallery_item,
@@ -890,6 +1416,7 @@ pub fn run() {
             data_hub::set_local_gallery_cover,
             data_hub::set_ext_audio_enabled,
             data_hub::update_local_voice_meta,
+            data_hub::delete_local_voice_avatar,
             support::fetch_support_config,
             support::fetch_support_image_data_url,
             support::fetch_github_repo_stats,

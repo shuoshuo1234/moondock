@@ -10,6 +10,7 @@ import {
   ChevronDown,
   Download,
   Loader2,
+  Search,
 } from "lucide-react";
 import { cn } from "../lib/utils";
 import {
@@ -43,9 +44,31 @@ export interface StudioDraftTransfer {
   stamp: number;
 }
 
+interface StyleItem extends StylePreset {
+  category?: string;
+  thumb?: string;
+}
+
+interface LocalStyleRaw {
+  id: string;
+  name: string;
+  tags: string;
+  prompt: string;
+  category: string;
+  thumb: string;
+}
+
+interface LocalStylesResponse {
+  exists: boolean;
+  items: LocalStyleRaw[];
+  categories: string[];
+}
+
 interface StudioPageProps {
+  rootDir: string;
   comfyUrl: string;
   sidecarUrl: string;
+  sidecarOnline?: boolean;
   folders: string[];
   transfer: StudioDraftTransfer | null;
   onSaveToGallery: (payload: {
@@ -59,8 +82,10 @@ interface StudioPageProps {
 type SeedMode = "random" | "lock" | "fixed";
 
 export const StudioPage: React.FC<StudioPageProps> = ({
+  rootDir,
   comfyUrl,
   sidecarUrl,
+  sidecarOnline = false,
   folders,
   transfer,
   onSaveToGallery,
@@ -86,11 +111,16 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const [refStrength, setRefStrength] = useState(1.0);
   const [refFidelity, setRefFidelity] = useState(1.0);
 
-  const [activeStyle, setActiveStyle] = useState<StylePreset | null>(null);
+  const [activeStyle, setActiveStyle] = useState<StyleItem | null>(null);
   const [styleModalOpen, setStyleModalOpen] = useState(false);
   const [customStyleName, setCustomStyleName] = useState("");
   const [customStyleTag, setCustomStyleTag] = useState("");
-  const [styles, setStyles] = useState<StylePreset[]>(STYLE_PRESETS);
+  const [styles, setStyles] = useState<StyleItem[]>(STYLE_PRESETS);
+  const [styleCategories, setStyleCategories] = useState<string[]>([]);
+  const [styleCategoryFilter, setStyleCategoryFilter] = useState<string>("ALL");
+  const [styleSearch, setStyleSearch] = useState<string>("");
+  const [styleThumbMap, setStyleThumbMap] = useState<Record<string, string>>({});
+  const styleThumbLoadingRef = useRef<Set<string>>(new Set());
 
   const [chassisTags, setChassisTags] = useState<string[]>([]);
   const [customChassis, setCustomChassis] = useState("");
@@ -128,6 +158,116 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   }, [folders]);
 
   const refFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // 加载本地离线画风图鉴（data/styles/styles.json + thumbs/*.webp）
+  useEffect(() => {
+    if (!rootDir) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const res = await invoke<LocalStylesResponse>("load_local_styles", {
+          rootDir,
+        });
+        if (cancelled) return;
+        if (res.exists && res.items.length > 0) {
+          const mapped: StyleItem[] = res.items.map((item) => ({
+            id: item.id,
+            name: item.name,
+            tag: item.prompt || item.tags || item.name,
+            category: item.category || "其他",
+            thumb: item.thumb || "",
+          }));
+          setStyles(mapped);
+          setStyleCategories(res.categories);
+        }
+      } catch {
+        // 浏览器预览模式保留内置 STYLE_PRESETS
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [rootDir]);
+
+  const filteredStyles = styles.filter((st) => {
+    if (
+      styleCategoryFilter !== "ALL" &&
+      (st.category || "其他") !== styleCategoryFilter
+    ) {
+      return false;
+    }
+    const q = styleSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      st.name.toLowerCase().includes(q) ||
+      st.tag.toLowerCase().includes(q) ||
+      (st.category || "").toLowerCase().includes(q)
+    );
+  });
+
+  // 打开画风库时按当前过滤结果懒加载离线缩略图（不阻塞主线程）
+  useEffect(() => {
+    if (!styleModalOpen || !rootDir) return;
+    const targets = filteredStyles
+      .filter((s) => s.thumb && !styleThumbMap[s.thumb] && !styleThumbLoadingRef.current.has(s.thumb))
+      .slice(0, 48);
+    if (targets.length === 0) return;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const batchSize = 6;
+        for (let i = 0; i < targets.length; i += batchSize) {
+          if (cancelled) break;
+          const batch = targets.slice(i, i + batchSize);
+          const loaded = await Promise.all(
+            batch.map(async (st) => {
+              const thumb = st.thumb!;
+              styleThumbLoadingRef.current.add(thumb);
+              try {
+                const url = await invoke<string>("read_data_media_data_url", {
+                  rootDir,
+                  zone: "styles",
+                  relPath: `thumbs/${thumb}`,
+                });
+                return [thumb, url] as const;
+              } catch {
+                return null;
+              } finally {
+                styleThumbLoadingRef.current.delete(thumb);
+              }
+            })
+          );
+          if (cancelled) break;
+          const updates: Record<string, string> = {};
+          for (const pair of loaded) {
+            if (pair) updates[pair[0]] = pair[1];
+          }
+          if (Object.keys(updates).length > 0) {
+            setStyleThumbMap((prev) => ({ ...prev, ...updates }));
+          }
+        }
+      } catch {
+        // ignore
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [styleModalOpen, styleCategoryFilter, styleSearch, styles, rootDir]);
+
+  const resolveStyleThumbSrc = (thumb?: string): string => {
+    if (!thumb) return "";
+    if (styleThumbMap[thumb]) return styleThumbMap[thumb];
+    if (sidecarOnline && sidecarUrl) {
+      return `${sidecarUrl.replace(/\/+$/, "")}/styles/thumbs/${encodeURIComponent(thumb)}`;
+    }
+    return "";
+  };
 
   // 启动时从 IndexedDB 恢复最近生成的临时图片（最多 8 张）
   useEffect(() => {
@@ -818,11 +958,18 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 画风标签（自动置入提示词最前）
               </div>
               <div className="flex items-center gap-2">
-                <div className="flex-1 px-3 py-1.5 rounded-md bg-[#09090B] border border-white/[0.07] text-[12px] truncate">
+                <div className="flex-1 px-2.5 py-1.5 rounded-md bg-[#09090B] border border-white/[0.07] text-[12px] flex items-center gap-2 min-w-0">
+                  {activeStyle?.thumb && resolveStyleThumbSrc(activeStyle.thumb) && (
+                    <img
+                      src={resolveStyleThumbSrc(activeStyle.thumb)}
+                      alt={activeStyle.name}
+                      className="w-5 h-5 rounded object-cover shrink-0 border border-white/10"
+                    />
+                  )}
                   {activeStyle ? (
-                    <span className="text-zinc-100">{activeStyle.name}</span>
+                    <span className="text-zinc-100 truncate">{activeStyle.name}</span>
                   ) : (
-                    <span className="text-zinc-500">默认（未指定画风标签）</span>
+                    <span className="text-zinc-500 truncate">默认（未指定画风标签）</span>
                   )}
                 </div>
                 {activeStyle && (
@@ -1022,11 +1169,16 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           onClick={() => setStyleModalOpen(false)}
         >
           <div
-            className="w-full max-w-lg rounded-xl bg-[#141417] border border-white/[0.1] p-5 space-y-4 shadow-2xl"
+            className="w-full max-w-3xl max-h-[84vh] rounded-xl bg-[#141417] border border-white/[0.1] p-5 flex flex-col gap-3.5 shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-[14px] font-semibold text-zinc-100">画风库</h3>
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <h3 className="text-[14px] font-semibold text-zinc-100">画风库</h3>
+                <span className="font-mono text-[11px] text-zinc-500">
+                  {filteredStyles.length} / {styles.length}
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={() => setStyleModalOpen(false)}
@@ -1036,30 +1188,118 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 max-h-60 overflow-y-auto">
-              {styles.map((st) => (
-                <button
-                  key={st.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveStyle(st);
-                    setStyleModalOpen(false);
-                  }}
-                  className={cn(
-                    "p-3 rounded-lg text-left border transition-colors",
-                    activeStyle?.id === st.id
-                      ? "bg-white/[0.1] border-white/[0.25]"
-                      : "bg-[#0D0D0F] border-white/[0.06] hover:border-white/[0.16]"
-                  )}
-                >
-                  <div className="text-[12px] font-medium text-zinc-100">
-                    {st.name}
-                  </div>
-                  <div className="text-[11px] text-zinc-500 mt-1 line-clamp-2">
-                    {st.tag}
-                  </div>
-                </button>
-              ))}
+            {/* 搜索 + 分类筛选 */}
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#09090B] border border-white/[0.08] focus-within:border-white/25">
+                <Search className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                <input
+                  type="text"
+                  value={styleSearch}
+                  onChange={(e) => setStyleSearch(e.target.value)}
+                  placeholder="搜索画风名称或关键词..."
+                  className="flex-1 bg-transparent text-[12px] text-zinc-100 placeholder:text-zinc-600 focus:outline-none"
+                />
+                {styleSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setStyleSearch("")}
+                    className="text-zinc-500 hover:text-zinc-200"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {styleCategories.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setStyleCategoryFilter("ALL")}
+                    className={cn(
+                      "px-2.5 py-1 rounded-md text-[11px] transition-colors",
+                      styleCategoryFilter === "ALL"
+                        ? "bg-white/[0.12] text-zinc-50 font-medium"
+                        : "text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04]"
+                    )}
+                  >
+                    全部
+                  </button>
+                  {styleCategories.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setStyleCategoryFilter(cat)}
+                      className={cn(
+                        "px-2.5 py-1 rounded-md text-[11px] transition-colors",
+                        styleCategoryFilter === cat
+                          ? "bg-white/[0.12] text-zinc-50 font-medium"
+                          : "text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04]"
+                      )}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+              {filteredStyles.length === 0 ? (
+                <div className="py-12 text-center text-[12px] text-zinc-500">
+                  未找到匹配的画风
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+                  {filteredStyles.map((st) => {
+                    const thumbSrc = resolveStyleThumbSrc(st.thumb);
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveStyle(st);
+                          setStyleModalOpen(false);
+                        }}
+                        className={cn(
+                          "group rounded-lg text-left border overflow-hidden transition-colors flex flex-col",
+                          activeStyle?.id === st.id
+                            ? "bg-white/[0.1] border-white/[0.32] ring-1 ring-white/20"
+                            : "bg-[#0D0D0F] border-white/[0.07] hover:border-white/[0.2]"
+                        )}
+                      >
+                        <div className="aspect-[4/3] w-full bg-[#09090B] relative overflow-hidden flex items-center justify-center">
+                          {thumbSrc ? (
+                            <img
+                              src={thumbSrc}
+                              alt={st.name}
+                              loading="lazy"
+                              className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                            />
+                          ) : (
+                            <Palette className="w-5 h-5 text-zinc-700" />
+                          )}
+                          {st.category && (
+                            <span
+                              data-keep-dark="true"
+                              className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/70 text-[9px] text-zinc-200"
+                            >
+                              {st.category}
+                            </span>
+                          )}
+                        </div>
+                        <div className="p-2 min-w-0">
+                          <div className="text-[12px] font-medium text-zinc-100 truncate">
+                            {st.name}
+                          </div>
+                          <div className="text-[10px] text-zinc-500 mt-0.5 line-clamp-1">
+                            {st.tag}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="pt-3 border-t border-white/[0.06] space-y-2">

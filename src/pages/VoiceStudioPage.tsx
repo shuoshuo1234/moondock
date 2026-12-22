@@ -18,6 +18,8 @@ import {
   Image as ImageIcon,
 } from "lucide-react";
 import { cn } from "../lib/utils";
+import { InfoHint } from "../components/InfoHint";
+import type { ToastTone } from "../components/ToastViewport";
 import { formatBytes } from "../lib/voiceService";
 import {
   VOICE_TAGS,
@@ -43,6 +45,7 @@ interface VoiceStudioPageProps {
   loading: boolean;
   error: string;
   onRefresh: () => Promise<void>;
+  onToast?: (tone: ToastTone, text: string) => void;
   onAppendLog: (
     source: "tts" | "comfy" | "unpack",
     level: "info" | "warn" | "error",
@@ -58,18 +61,21 @@ const TRACK_META: Array<{
   hint: string;
 }> = [
   { id: "all", label: "全部", hint: "四轨汇总" },
-  { id: "ambient", label: "环境音效", hint: "主循环轨" },
-  { id: "ambient1", label: "环境音效01", hint: "叠加循环 / BGM" },
-  { id: "event", label: "事件音效", hint: "单次触发" },
-  { id: "event1", label: "事件音效01", hint: "切景单次 / 打断01" },
+  { id: "ambient", label: "主环境轨", hint: "循环 · 永不打断（如雨声、森林、咖啡厅）" },
+  { id: "ambient1", label: "副氛围轨", hint: "循环 · 可被打断（如BGM、钢琴、火车、时钟）" },
+  { id: "event", label: "常规事件轨", hint: "单次 · 叠加播放（如敲门、倒水、雷声、脚步）" },
+  { id: "event1", label: "强事件轨", hint: "单次 · 打断副轨（如关门、刹车、警笛、挂断）" },
 ];
 
 const TRACK_LABEL_MAP: Record<SceneTrackId, string> = {
-  ambient: "环境音效",
-  ambient1: "环境音效01",
-  event: "事件音效",
-  event1: "事件音效01",
+  ambient: "主环境轨",
+  ambient1: "副氛围轨",
+  event: "常规事件轨",
+  event1: "强事件轨",
 };
+
+const TRACK_RULES_TOOLTIP =
+  "四轨规则：主环境轨（循环·永不打断，如雨声/咖啡厅）；副氛围轨（循环·可被打断，如BGM/火车）；常规事件轨（单次·叠加播放，如敲门/雷声）；强事件轨（单次·打断副轨，如刹车/警笛）。放乱了可在自定义音效卡片右侧一键换轨。";
 
 function encodeVoiceId(id: string): string {
   return id.split("/").map(encodeURIComponent).join("/");
@@ -90,8 +96,36 @@ export const VoiceStudioPage: React.FC<VoiceStudioPageProps> = ({
   loading,
   error,
   onRefresh,
+  onToast,
   onAppendLog,
 }) => {
+  const [movingSfxRel, setMovingSfxRel] = useState<string | null>(null);
+
+  const handleMoveSfxTrack = async (
+    item: SceneAudioItem,
+    targetTrack: SceneTrackId
+  ) => {
+    if (item.is_default || item.track === targetTrack || movingSfxRel) return;
+    setMovingSfxRel(item.rel);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke<string>("move_scene_audio_track", {
+        rootDir,
+        relPath: item.rel,
+        targetTrack,
+      });
+      const tip = `已将「${item.name.replace(/\.[^.]+$/, "")}」移至${TRACK_LABEL_MAP[targetTrack]}`;
+      onToast?.("success", tip);
+      onAppendLog("tts", "info", `[音效] ${tip}`);
+      await onRefresh();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      onToast?.("error", msg);
+      onAppendLog("tts", "error", `[音效] 换轨失败: ${msg}`);
+    } finally {
+      setMovingSfxRel(null);
+    }
+  };
   const [subTab, setSubTab] = useState<StudioSubTab>("voices");
   const [search, setSearch] = useState("");
   const [filterTag, setFilterTag] = useState<string>("ALL");
@@ -314,20 +348,32 @@ export const VoiceStudioPage: React.FC<VoiceStudioPageProps> = ({
   };
 
   const handleRemoveAvatar = async () => {
-    if (!editVoice || !sidecarOnline) return;
+    if (!editVoice) return;
     try {
-      const res = await fetch(
-        `${sidecarUrl.replace(/\/+$/, "")}/voices/${encodeVoiceId(editVoice.filename)}/avatar`,
-        { method: "DELETE" }
-      );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (sidecarOnline) {
+        const res = await fetch(
+          `${sidecarUrl.replace(/\/+$/, "")}/voices/${encodeVoiceId(editVoice.filename)}/avatar`,
+          { method: "DELETE" }
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      } else {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke<boolean>("delete_local_voice_avatar", {
+          rootDir,
+          voiceId: editVoice.filename,
+        });
+      }
+      onToast?.("success", "已移除音色头像");
       notify("success", "已移除音色头像");
-      await onRefresh();
       setEditVoice((prev) =>
-        prev ? { ...prev, has_avatar: false, avatar_data_url: null, avatar_http_url: "" } : prev
+        prev
+          ? { ...prev, has_avatar: false, avatar_data_url: null, avatar_http_url: "" }
+          : prev
       );
+      await onRefresh();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      onToast?.("error", `移除头像失败：${msg}`);
       notify("error", `移除头像失败：${msg}`);
     }
   };
@@ -846,6 +892,7 @@ export const VoiceStudioPage: React.FC<VoiceStudioPageProps> = ({
                   </button>
                 );
               })}
+              <InfoHint text={TRACK_RULES_TOOLTIP} className="ml-0.5" />
             </div>
 
             {extAudioPresent && (
@@ -935,6 +982,23 @@ export const VoiceStudioPage: React.FC<VoiceStudioPageProps> = ({
                           <Play className="w-3 h-3 fill-current" />
                         )}
                       </button>
+                      {!item.is_default && (
+                        <select
+                          aria-label="调整音效轨道"
+                          title="一键换轨"
+                          disabled={movingSfxRel === item.rel}
+                          value={item.track}
+                          onChange={(e) =>
+                            void handleMoveSfxTrack(item, e.target.value as SceneTrackId)
+                          }
+                          className="h-7 px-1.5 rounded-md bg-[#09090B] border border-white/[0.08] text-[10px] text-zinc-300 focus:outline-none focus:border-white/25 disabled:opacity-50"
+                        >
+                          <option value="ambient" className="bg-[#141417]">主环境</option>
+                          <option value="ambient1" className="bg-[#141417]">副氛围</option>
+                          <option value="event" className="bg-[#141417]">常规事件</option>
+                          <option value="event1" className="bg-[#141417]">强事件</option>
+                        </select>
+                      )}
                       {!item.is_default && (
                         <button
                           type="button"

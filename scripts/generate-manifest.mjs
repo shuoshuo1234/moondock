@@ -149,7 +149,9 @@ async function main() {
       version: args["shell-version"] || "0.1.0",
       min_supported: args["min-shell"] || "0.1.0",
       release_url: `https://github.com/${repo}/releases/tag/${tag}`,
-      download_url: "",
+      download_url: args["shell-asset"]
+        ? `https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(args["shell-asset"])}`
+        : `https://github.com/${repo}/releases/download/${tag}/MoonDock.exe`,
     },
     layers: {
       ...(sidecarFiles.length > 0

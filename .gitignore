@@ -15,6 +15,7 @@ src-tauri/gen/schemas
 
 # Local notes, secrets & temp
 HANDOFF.md
+release/
 .env
 .env.*
 *.bak

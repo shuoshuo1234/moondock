@@ -42,6 +42,15 @@ const INTIMATE_AUDIO_KEYWORDS: &[&str] = &[
     "衣物拉链", "衣物首饰", "呼吸嗅闻", "心跳-",
 ];
 
+pub(crate) fn is_default_scene_audio(file_name: &str) -> bool {
+    DEFAULT_SCENE_AUDIO_FILES.contains(&file_name)
+}
+
+pub(crate) fn is_r_level_scene_audio(file_name: &str, rel: &str) -> bool {
+    let defaults: HashSet<&str> = DEFAULT_SCENE_AUDIO_FILES.iter().copied().collect();
+    is_intimate_scene_audio(file_name, rel, &defaults)
+}
+
 fn is_intimate_scene_audio(name: &str, rel: &str, defaults: &HashSet<&str>) -> bool {
     let rel_norm = rel.replace('\\', "/").to_ascii_lowercase();
     if rel_norm.split('/').any(|seg| {
@@ -163,6 +172,7 @@ fn resolve_safe_data_file(root: &Path, zone: &str, rel: &str) -> Result<PathBuf,
         "portrait_library" => root.join("data").join("portrait_library"),
         "voices" => root.join("data").join("voices"),
         "pjy" => root.join("data").join("pjy"),
+        "styles" => root.join("data").join("styles"),
         _ => return Err(format!("不支持的数据区域: {}", zone)),
     };
     let clean_rel = validate_rel_path(rel)?;
@@ -288,10 +298,161 @@ fn files_have_same_bytes(a: &Path, b: &Path) -> bool {
     }
 }
 
+#[derive(Default)]
+struct PackHotplugState {
+    disabled_voice_rels: HashSet<String>,
+    enabled_pack_voices: Vec<(String, PathBuf, PathBuf)>, // (pack_id, vdir, wav_path)
+    disabled_portrait_keys: HashSet<String>,              // "folder/char_key"
+    enabled_pack_portraits: Vec<(String, String, PathBuf)>, // (folder_name, char_key, char_dir)
+}
+
+fn collect_pack_hotplug_state(root: &Path) -> PackHotplugState {
+    let mut res = PackHotplugState::default();
+    let packs_dir = root.join("data").join("packs");
+    if !packs_dir.is_dir() {
+        return res;
+    }
+
+    let state_path = packs_dir.join(".moondock_packs.json");
+    let enabled_map: HashMap<String, bool> = fs::read_to_string(&state_path)
+        .ok()
+        .and_then(|txt| serde_json::from_str::<serde_json::Value>(&txt).ok())
+        .and_then(|v| v.get("enabled").cloned())
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+
+    let mut enabled_voice_rels: HashSet<String> = HashSet::new();
+    let mut enabled_portrait_keys: HashSet<String> = HashSet::new();
+    let mut disabled_voice_candidates: HashSet<String> = HashSet::new();
+    let mut disabled_portrait_candidates: HashSet<String> = HashSet::new();
+
+    let Ok(rd) = fs::read_dir(&packs_dir) else {
+        return res;
+    };
+    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    entries.sort();
+
+    for pack_path in entries {
+        if !pack_path.is_dir() {
+            continue;
+        }
+        let Some(pack_id) = pack_path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if pack_id.starts_with('.') {
+            continue;
+        }
+        let is_enabled = *enabled_map.get(pack_id).unwrap_or(&true);
+
+        // 1. 音色包热插拔收集
+        for sub in ["assets/voices", "voices"] {
+            let vdir = pack_path.join(sub);
+            if !vdir.is_dir() {
+                continue;
+            }
+            let mut wavs: Vec<PathBuf> = Vec::new();
+            if let Ok(vr) = fs::read_dir(&vdir) {
+                for e in vr.flatten() {
+                    let p = e.path();
+                    if p.is_file()
+                        && p.extension()
+                            .and_then(|x| x.to_str())
+                            .map(|s| s.eq_ignore_ascii_case("wav"))
+                            .unwrap_or(false)
+                    {
+                        wavs.push(p);
+                    } else if p.is_dir() {
+                        if let Ok(sr) = fs::read_dir(&p) {
+                            for se in sr.flatten() {
+                                let sp = se.path();
+                                if sp.is_file()
+                                    && sp
+                                        .extension()
+                                        .and_then(|x| x.to_str())
+                                        .map(|s| s.eq_ignore_ascii_case("wav"))
+                                        .unwrap_or(false)
+                                {
+                                    wavs.push(sp);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for w in wavs {
+                if let Ok(rel) = w.strip_prefix(&vdir) {
+                    let rel_str = rel.to_string_lossy().replace('\\', "/");
+                    if is_enabled {
+                        enabled_voice_rels.insert(rel_str);
+                        res.enabled_pack_voices
+                            .push((pack_id.to_string(), vdir.clone(), w));
+                    } else {
+                        disabled_voice_candidates.insert(rel_str);
+                    }
+                }
+            }
+        }
+
+        // 2. 立绘包热插拔收集
+        for sub in ["assets/portrait_library", "portrait_library"] {
+            let pdir = pack_path.join(sub);
+            if !pdir.is_dir() {
+                continue;
+            }
+            if let Ok(fr) = fs::read_dir(&pdir) {
+                for fe in fr.flatten() {
+                    let fpath = fe.path();
+                    if !fpath.is_dir() {
+                        continue;
+                    }
+                    let Some(fname) = fpath.file_name().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    if let Ok(cr) = fs::read_dir(&fpath) {
+                        for ce in cr.flatten() {
+                            let cpath = ce.path();
+                            if !cpath.is_dir() || !cpath.join("meta.json").is_file() {
+                                continue;
+                            }
+                            let Some(ckey) = cpath.file_name().and_then(|s| s.to_str()) else {
+                                continue;
+                            };
+                            let key = format!("{}/{}", fname, ckey);
+                            if is_enabled {
+                                enabled_portrait_keys.insert(key);
+                                res.enabled_pack_portraits.push((
+                                    fname.to_string(),
+                                    ckey.to_string(),
+                                    cpath,
+                                ));
+                            } else {
+                                disabled_portrait_candidates.insert(key);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for rel in disabled_voice_candidates {
+        if !enabled_voice_rels.contains(&rel) {
+            res.disabled_voice_rels.insert(rel);
+        }
+    }
+    for key in disabled_portrait_candidates {
+        if !enabled_portrait_keys.contains(&key) {
+            res.disabled_portrait_keys.insert(key);
+        }
+    }
+    res
+}
+
 #[tauri::command]
 pub fn load_local_gallery(root_dir: String) -> LocalGalleryResponse {
     let root = PathBuf::from(root_dir.trim());
     let lib_dir = root.join("data").join("portrait_library");
+    let hotplug = collect_pack_hotplug_state(&root);
     if !lib_dir.is_dir() {
         return LocalGalleryResponse {
             data_dir: lib_dir.to_string_lossy().to_string(),
@@ -348,6 +509,11 @@ pub fn load_local_gallery(root_dir: String) -> LocalGalleryResponse {
                 Some(n) => n.to_string(),
                 None => continue,
             };
+            // 热插拔：若该角色立绘归属于已停用的立绘包，则在图坊中隐藏
+            let full_key = format!("{}/{}", fname, ckey);
+            if hotplug.disabled_portrait_keys.contains(&full_key) {
+                continue;
+            }
 
             let char_name = meta
                 .get("char_name")
@@ -823,6 +989,7 @@ pub fn load_local_voices(root_dir: String) -> LocalVoicesResponse {
     let root = PathBuf::from(root_dir.trim());
     let voices_dir = root.join("data").join("voices");
     let tags: Vec<String> = VOICE_TAGS.iter().map(|s| s.to_string()).collect();
+    let hotplug = collect_pack_hotplug_state(&root);
 
     if !voices_dir.is_dir() {
         return LocalVoicesResponse {
@@ -835,7 +1002,8 @@ pub fn load_local_voices(root_dir: String) -> LocalVoicesResponse {
         };
     }
 
-    let mut wav_files: Vec<PathBuf> = Vec::new();
+    let mut wav_files: Vec<(String, PathBuf, PathBuf)> = Vec::new();
+    let mut seen_rels: HashSet<String> = HashSet::new();
     if let Ok(entries) = fs::read_dir(&voices_dir) {
         for e in entries.flatten() {
             let p = e.path();
@@ -845,7 +1013,12 @@ pub fn load_local_voices(root_dir: String) -> LocalVoicesResponse {
                     .map(|s| s.eq_ignore_ascii_case("wav"))
                     .unwrap_or(false)
             {
-                wav_files.push(p);
+                if let Ok(r) = p.strip_prefix(&voices_dir) {
+                    let rel = r.to_string_lossy().replace('\\', "/");
+                    if !hotplug.disabled_voice_rels.contains(&rel) && seen_rels.insert(rel.clone()) {
+                        wav_files.push((rel, voices_dir.clone(), p));
+                    }
+                }
             } else if p.is_dir() {
                 if let Ok(sub_entries) = fs::read_dir(&p) {
                     for se in sub_entries.flatten() {
@@ -857,10 +1030,27 @@ pub fn load_local_voices(root_dir: String) -> LocalVoicesResponse {
                                 .map(|s| s.eq_ignore_ascii_case("wav"))
                                 .unwrap_or(false)
                         {
-                            wav_files.push(sp);
+                            if let Ok(r) = sp.strip_prefix(&voices_dir) {
+                                let rel = r.to_string_lossy().replace('\\', "/");
+                                if !hotplug.disabled_voice_rels.contains(&rel)
+                                    && seen_rels.insert(rel.clone())
+                                {
+                                    wav_files.push((rel, voices_dir.clone(), sp));
+                                }
+                            }
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // 合并所有已启用资源包中的音色（热插拔）
+    for (pack_id, vdir, wav_path) in hotplug.enabled_pack_voices {
+        if let Ok(r) = wav_path.strip_prefix(&vdir) {
+            let rel = r.to_string_lossy().replace('\\', "/");
+            if seen_rels.insert(rel.clone()) {
+                wav_files.push((format!("pack:{}/{}", pack_id, rel), vdir, wav_path));
             }
         }
     }
@@ -871,12 +1061,12 @@ pub fn load_local_voices(root_dir: String) -> LocalVoicesResponse {
     }
 
     let mut voices = Vec::new();
-    for wav in wav_files {
-        let rel = match wav.strip_prefix(&voices_dir) {
-            Ok(r) => r.to_string_lossy().replace('\\', "/"),
-            Err(_) => continue,
-        };
-        let folder = rel
+    for (rel, base_vdir, wav) in wav_files {
+        let rel_for_folder = rel
+            .strip_prefix("pack:")
+            .and_then(|s| s.split_once('/').map(|(_, rest)| rest))
+            .unwrap_or(&rel);
+        let folder = rel_for_folder
             .rsplit_once('/')
             .map(|(dir, _)| dir.to_string())
             .unwrap_or_default();
@@ -944,7 +1134,7 @@ pub fn load_local_voices(root_dir: String) -> LocalVoicesResponse {
 
         let avatar_path = find_voice_avatar(&wav);
         let avatar_rel = avatar_path.as_ref().and_then(|p| {
-            p.strip_prefix(&voices_dir)
+            p.strip_prefix(&base_vdir)
                 .ok()
                 .map(|r| r.to_string_lossy().replace('\\', "/"))
         });
@@ -1035,6 +1225,45 @@ pub fn update_local_voice_meta(args: VoiceMetaUpdateArgs) -> Result<(), String> 
     fs::write(&json_path, format!("{}\n", formatted))
         .map_err(|e| format!("写入音色元数据失败: {}", e))?;
     Ok(())
+}
+
+#[tauri::command]
+pub fn delete_local_voice_avatar(root_dir: String, voice_id: String) -> Result<bool, String> {
+    let root = PathBuf::from(root_dir.trim());
+    let clean_id = voice_id.trim().replace('\\', "/").trim_start_matches('/').to_string();
+    let wav = if let Some(rest) = clean_id.strip_prefix("pack:") {
+        let (pid, rel) = rest
+            .split_once('/')
+            .ok_or_else(|| "无效的资源包音色路径".to_string())?;
+        let valid_rel = validate_rel_path(rel)?;
+        let mut found: Option<PathBuf> = None;
+        for sub in ["assets/voices", "voices"] {
+            let cand = root.join("data").join("packs").join(pid).join(sub).join(&valid_rel);
+            if cand.is_file() {
+                found = Some(cand);
+                break;
+            }
+        }
+        found.ok_or_else(|| format!("未找到资源包音色文件: {}", clean_id))?
+    } else {
+        resolve_safe_data_file(&root, "voices", &clean_id)?
+    };
+
+    let Some(stem) = wav.file_stem().and_then(|s| s.to_str()) else {
+        return Err("无效的音色文件名".to_string());
+    };
+    let Some(parent) = wav.parent() else {
+        return Err("无效的音色目录".to_string());
+    };
+    let mut removed = false;
+    for ext in [".avatar.webp", ".avatar.png", ".avatar.jpg", ".avatar.jpeg"] {
+        let cand = parent.join(format!("{}{}", stem, ext));
+        if cand.is_file() {
+            fs::remove_file(&cand).map_err(|e| format!("删除头像文件失败: {}", e))?;
+            removed = true;
+        }
+    }
+    Ok(removed)
 }
 
 // ============================================================================
@@ -1180,6 +1409,63 @@ pub fn load_local_scene_audios(root_dir: String) -> LocalSceneAudiosResponse {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone)]
+pub struct LocalStyleItem {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub tags: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub thumb: String,
+}
+
+#[derive(Serialize)]
+pub struct LocalStylesResponse {
+    pub exists: bool,
+    pub items: Vec<LocalStyleItem>,
+    pub categories: Vec<String>,
+}
+
+#[tauri::command]
+pub fn load_local_styles(root_dir: String) -> LocalStylesResponse {
+    let styles_file = PathBuf::from(root_dir.trim())
+        .join("data")
+        .join("styles")
+        .join("styles.json");
+    if !styles_file.is_file() {
+        return LocalStylesResponse {
+            exists: false,
+            items: Vec::new(),
+            categories: Vec::new(),
+        };
+    }
+    let Ok(txt) = fs::read_to_string(&styles_file) else {
+        return LocalStylesResponse {
+            exists: false,
+            items: Vec::new(),
+            categories: Vec::new(),
+        };
+    };
+    let items: Vec<LocalStyleItem> = serde_json::from_str(&txt).unwrap_or_default();
+    let mut cats: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for item in &items {
+        let c = item.category.trim();
+        if !c.is_empty() && seen.insert(c.to_string()) {
+            cats.push(c.to_string());
+        }
+    }
+    LocalStylesResponse {
+        exists: true,
+        items,
+        categories: cats,
+    }
+}
+
 #[tauri::command]
 pub fn read_data_media_data_url(
     root_dir: String,
@@ -1199,6 +1485,59 @@ pub fn read_data_media_data_url(
         mime_for_path(&target),
         encode_base64(&bytes)
     ))
+}
+
+#[tauri::command]
+pub fn move_scene_audio_track(
+    root_dir: String,
+    rel_path: String,
+    target_track: String,
+) -> Result<String, String> {
+    let root = PathBuf::from(root_dir.trim());
+    let pjy_dir = root.join("data").join("pjy");
+    if !pjy_dir.is_dir() {
+        return Err("未找到本地音效目录 data/pjy".to_string());
+    }
+
+    let clean_rel = validate_rel_path(&rel_path)?;
+    let src = pjy_dir.join(&clean_rel);
+    if !src.is_file() {
+        return Err(format!("音效文件不存在: {}", clean_rel));
+    }
+    let file_name = src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "无效的文件名".to_string())?
+        .to_string();
+
+    if is_default_scene_audio(&file_name) {
+        return Err("内置基础音效不支持调整轨道".to_string());
+    }
+    if is_r_level_scene_audio(&file_name, &clean_rel) {
+        return Err("该音效不支持在此处调整轨道".to_string());
+    }
+
+    let target_subdir = match target_track.trim() {
+        "ambient" => "环境音效",
+        "ambient1" => "环境音效01",
+        "event" => "事件音效",
+        "event1" => "事件音效01",
+        other => return Err(format!("未知的目标轨道: {}", other)),
+    };
+
+    let dst_dir = pjy_dir.join(target_subdir);
+    fs::create_dir_all(&dst_dir).map_err(|e| format!("创建轨道目录失败: {}", e))?;
+    let dst = dst_dir.join(&file_name);
+
+    if src == dst {
+        return Ok(format!("{}/{}", target_subdir, file_name));
+    }
+    if dst.exists() {
+        return Err(format!("目标轨道「{}」下已存在同名文件 {}", target_subdir, file_name));
+    }
+
+    fs::rename(&src, &dst).map_err(|e| format!("移动音效文件失败: {}", e))?;
+    Ok(format!("{}/{}", target_subdir, file_name))
 }
 
 #[cfg(test)]

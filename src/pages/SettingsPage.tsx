@@ -51,6 +51,8 @@ interface SettingsPageProps {
   onClearUpdateCache: () => void;
   sponsorAutoExpand: boolean;
   onSponsorAutoExpandChange: (enabled: boolean) => void;
+  closeToTray: boolean;
+  onCloseToTrayChange: (enabled: boolean) => void;
 }
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
@@ -74,6 +76,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onClearUpdateCache,
   sponsorAutoExpand,
   onSponsorAutoExpandChange,
+  closeToTray,
+  onCloseToTrayChange,
 }) => {
   const [localSection, setLocalSection] = useState<SettingsSection>("general");
   const section = controlledSection ?? localSection;
@@ -83,7 +87,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   };
 
   const [autoStart, setAutoStart] = useState(false);
-  const [closeToTray, setCloseToTray] = useState(true);
   const [dataDir, setDataDir] = useState(voiceRootDir || "E:\\C\\MoonVoice");
   const [port, setPort] = useState("7881");
   const [lanEnabled, setLanEnabled] = useState(true);
@@ -289,7 +292,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <input
                   type="checkbox"
                   checked={closeToTray}
-                  onChange={(e) => setCloseToTray(e.target.checked)}
+                  onChange={(e) => onCloseToTrayChange(e.target.checked)}
                   className="w-4 h-4 accent-zinc-100"
                 />
               </div>

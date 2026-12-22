@@ -142,7 +142,7 @@ fn detect_windows_system_proxy() -> Option<String> {
     parse_windows_proxy_server(server.as_deref()?)
 }
 
-fn resolve_effective_proxy(explicit: Option<&str>) -> Option<String> {
+pub(crate) fn resolve_effective_proxy(explicit: Option<&str>) -> Option<String> {
     if let Some(p) = sanitize_proxy(explicit) {
         return Some(p);
     }
@@ -191,7 +191,7 @@ fn is_github_public_url(url: &str) -> bool {
         || lower.starts_with("https://objects.githubusercontent.com/")
 }
 
-fn build_public_candidates(
+pub(crate) fn build_public_candidates(
     raw_url: &str,
     mirror_prefixes: &[String],
     allow_direct_fallback: bool,
@@ -381,7 +381,7 @@ fn curl_request_bytes_once(
     }
 }
 
-fn curl_request_bytes(
+pub(crate) fn curl_request_bytes(
     method: &str,
     url: &str,
     headers: &[(&str, String)],
@@ -414,7 +414,7 @@ fn curl_request_bytes(
     Err(last_err)
 }
 
-fn curl_json(
+pub(crate) fn curl_json(
     method: &str,
     url: &str,
     headers: &[(&str, String)],
@@ -789,6 +789,11 @@ fn fetch_github_user_with_token(
 }
 
 /// Serialized token refresh: rotates access_token & single-use refresh_token and persists before use.
+pub(crate) fn get_valid_github_token(proxy: Option<&str>) -> Result<(String, GithubUserInfo), String> {
+    let auth = ensure_valid_token(proxy)?;
+    Ok((auth.access_token, auth.user))
+}
+
 fn ensure_valid_token(proxy: Option<&str>) -> Result<StoredGithubAuth, String> {
     let _guard = auth_lock().lock().map_err(|_| "会话锁异常".to_string())?;
     let auth = read_stored_auth().ok_or_else(|| "尚未登录 GitHub，请先授权登录".to_string())?;

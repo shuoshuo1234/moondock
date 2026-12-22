@@ -3,14 +3,29 @@ import { TitleBar } from "./components/TitleBar";
 import { Sidebar, type NavTab, type UpdateBadgeState } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { GlobalDropOverlay, type DropPhase } from "./components/GlobalDropOverlay";
+import {
+  ToastViewport,
+  type ToastItem,
+  type ToastTone,
+} from "./components/ToastViewport";
 import type { MarkStatus } from "./components/MoonDockMark";
 import { DashboardPage } from "./pages/DashboardPage";
 import { GalleryPage, type GalleryCharacter } from "./pages/GalleryPage";
 import { VoiceStudioPage } from "./pages/VoiceStudioPage";
 import { StudioPage, type StudioDraftTransfer } from "./pages/StudioPage";
-import { PacksPage, type ResourcePack } from "./pages/PacksPage";
+import { PacksPage } from "./pages/PacksPage";
+import {
+  deleteResourcePack,
+  importDroppedFiles,
+  listResourcePacks,
+  pickImportPackFiles,
+  toggleResourcePack,
+  type PackSummary,
+} from "./lib/packsService";
 import { EnginesPage } from "./pages/EnginesPage";
+import { RecommendationsPage } from "./pages/RecommendationsPage";
 import { ConsolePage, type LogEntry } from "./pages/ConsolePage";
+import { GuideModal } from "./components/GuideModal";
 import { SettingsPage, type SettingsSection } from "./pages/SettingsPage";
 import { SupportPage } from "./pages/SupportPage";
 import { cn } from "./lib/utils";
@@ -20,6 +35,27 @@ import type {
   VoiceModelInfo,
   VoiceScanResult,
 } from "./lib/voiceService";
+import {
+  cancelVoiceModelDownload,
+  clearModelDownloadPart,
+  detectDefaultVoiceRoot,
+  getModelDownloadStatus,
+  listVoiceModelCatalog,
+  startVoiceModelDownload,
+  type DetectedRootResult,
+  type ModelDownloadProgress,
+  type VoiceModelCatalogItem,
+} from "./lib/modelDownloader";
+import {
+  cancelEnvBootstrap,
+  getEnvBootstrapStatus,
+  startEnvBootstrap,
+  type EnvBootstrapProgress,
+} from "./lib/bootstrapService";
+import {
+  getImageModelDownloadStatus,
+  type ImageModelDownloadProgress,
+} from "./lib/imageModelsCatalog";
 import {
   loadUpdateConfig,
   saveUpdateConfig,
@@ -57,41 +93,11 @@ import {
   type GithubIssueSummary,
 } from "./lib/supportService";
 
-const INITIAL_PACKS: ResourcePack[] = [
-  {
-    pack_id: "core-voices-cn",
-    name: "基础中文角色音色包",
-    category: "voice",
-    version: "v1.4.0",
-    size: "184 MB",
-    itemSummary: "包含 18 个高表现力参考音色（含情绪样本）",
-    enabled: true,
-    visibility: "public",
-  },
-  {
-    pack_id: "ambient-4track-base",
-    name: "基础四轨环境音效包",
-    category: "ambient",
-    version: "v1.1.2",
-    size: "92 MB",
-    itemSummary: "雨声、酒馆人声、壁炉与室内微风 4 轨无缝循环",
-    enabled: true,
-    visibility: "public",
-  },
-  {
-    pack_id: "char-ref-starter",
-    name: "角色参考特征预设",
-    category: "character",
-    version: "v0.9.0",
-    size: "46 MB",
-    itemSummary: "适配 SnapRef-Moss-PRE1 的基础姿态与画风锚点",
-    enabled: false,
-    visibility: "public",
-  },
-];
-
 const VOICE_ROOT_STORAGE_KEY = "moondock.voice.rootDir.v1";
 const COMFY_URL_STORAGE_KEY = "moondock.comfy.url.v1";
+const COMFY_ROOT_STORAGE_KEY = "moondock.comfy.rootDir.v1";
+const CLOSE_TO_TRAY_STORAGE_KEY = "moondock.window.closeToTray.v1";
+const AUTO_FIREWALL_STORAGE_KEY = "moondock.network.autoFirewall.v1";
 const SIDECAR_PORT = 7881;
 
 function nowTimeStr(): string {
@@ -115,6 +121,7 @@ function summarizeFileNames(paths: string[]): string {
 
 export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
+  const [guideOpen, setGuideOpen] = useState(false);
   const [ttsState, setTtsState] = useState<"stopped" | "starting" | "running">("stopped");
   const [serviceStatus, setServiceStatus] = useState<ServiceStatusResult>({
     backend_running: false,
@@ -123,8 +130,29 @@ export function App() {
     sidecar_port: SIDECAR_PORT,
   });
   const [serviceError, setServiceError] = useState<string>("");
+  const [dashboardMarkSettling, setDashboardMarkSettling] = useState(false);
+  const prevTtsStateRef = useRef<"stopped" | "starting" | "running">("stopped");
+  const settleTimerRef = useRef<number | null>(null);
   const [lanIp, setLanIp] = useState<string>("127.0.0.1");
   const [lanMode] = useState<boolean>(true);
+  const [autoFirewall, setAutoFirewall] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem(AUTO_FIREWALL_STORAGE_KEY);
+      return raw === null ? true : raw === "true";
+    } catch {
+      return true;
+    }
+  });
+  const [firewallAllowed, setFirewallAllowed] = useState<boolean>(false);
+
+  const handleAutoFirewallChange = useCallback((enabled: boolean) => {
+    setAutoFirewall(enabled);
+    try {
+      localStorage.setItem(AUTO_FIREWALL_STORAGE_KEY, String(enabled));
+    } catch {
+      // ignore
+    }
+  }, []);
   const [comfyUrl, setComfyUrl] = useState<string>(() => {
     try {
       return localStorage.getItem(COMFY_URL_STORAGE_KEY) || "http://127.0.0.1:8188";
@@ -132,7 +160,23 @@ export function App() {
       return "http://127.0.0.1:8188";
     }
   });
+  const [comfyRootDir, setComfyRootDir] = useState<string>(() => {
+    try {
+      return localStorage.getItem(COMFY_ROOT_STORAGE_KEY) || "";
+    } catch {
+      return "";
+    }
+  });
   const [comfyConnected, setComfyConnected] = useState(false);
+
+  const handleComfyRootDirChange = useCallback((nextDir: string) => {
+    setComfyRootDir(nextDir);
+    try {
+      localStorage.setItem(COMFY_ROOT_STORAGE_KEY, nextDir);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const handleComfyUrlChange = useCallback((url: string) => {
     setComfyUrl(url);
@@ -151,7 +195,30 @@ export function App() {
   });
   const [voiceScan, setVoiceScan] = useState<VoiceScanResult | null>(null);
   const [scanningVoiceModels, setScanningVoiceModels] = useState(false);
-  const [packs, setPacks] = useState<ResourcePack[]>(INITIAL_PACKS);
+  const [detectedRoot, setDetectedRoot] = useState<DetectedRootResult | null>(null);
+  const [modelCatalog, setModelCatalog] = useState<VoiceModelCatalogItem[]>([]);
+  const [modelDownloadProgress, setModelDownloadProgress] =
+    useState<ModelDownloadProgress | null>(null);
+  const [envBootstrapProgress, setEnvBootstrapProgress] =
+    useState<EnvBootstrapProgress | null>(null);
+  const [imageModelDownloadProgress, setImageModelDownloadProgress] =
+    useState<ImageModelDownloadProgress | null>(null);
+  const [packs, setPacks] = useState<PackSummary[]>([]);
+  const [packsCatalogHash, setPacksCatalogHash] = useState<string>("00000000");
+  const [packsDir, setPacksDir] = useState<string>("");
+  const [packsLoading, setPacksLoading] = useState<boolean>(false);
+  const [packUpdateCount, setPackUpdateCount] = useState<number>(0);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastIdRef = useRef(1);
+
+  const pushToast = useCallback((tone: ToastTone, text: string, durationMs = 4200) => {
+    const id = toastIdRef.current++;
+    setToasts((prev) => [...prev.slice(-3), { id, tone, text, durationMs }]);
+  }, []);
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => loadThemeMode());
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
@@ -160,6 +227,61 @@ export function App() {
   const [sponsorAutoExpand, setSponsorAutoExpand] = useState<boolean>(() =>
     loadSponsorAutoExpand()
   );
+  const [closeToTray, setCloseToTray] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem(CLOSE_TO_TRAY_STORAGE_KEY);
+      return raw === null ? true : raw === "true";
+    } catch {
+      return true;
+    }
+  });
+
+  const handleCloseToTrayChange = useCallback((enabled: boolean) => {
+    setCloseToTray(enabled);
+    try {
+      localStorage.setItem(CLOSE_TO_TRAY_STORAGE_KEY, String(enabled));
+    } catch {
+      // ignore
+    }
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) => invoke("set_close_to_tray", { enabled }))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) => invoke("set_close_to_tray", { enabled: closeToTray }))
+      .catch(() => {});
+  }, [closeToTray]);
+
+  useEffect(() => {
+    const prev = prevTtsStateRef.current;
+    prevTtsStateRef.current = ttsState;
+    if (ttsState === "running" && prev !== "running") {
+      setDashboardMarkSettling(true);
+      if (settleTimerRef.current !== null) {
+        window.clearTimeout(settleTimerRef.current);
+      }
+      settleTimerRef.current = window.setTimeout(() => {
+        setDashboardMarkSettling(false);
+        settleTimerRef.current = null;
+      }, 3300);
+    } else if (ttsState !== "running") {
+      if (settleTimerRef.current !== null) {
+        window.clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = null;
+      }
+      setDashboardMarkSettling(false);
+    }
+  }, [ttsState]);
+
+  useEffect(() => {
+    return () => {
+      if (settleTimerRef.current !== null) {
+        window.clearTimeout(settleTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleSponsorAutoExpandChange = (enabled: boolean) => {
     setSponsorAutoExpand(enabled);
@@ -269,11 +391,18 @@ export function App() {
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const status = await invoke<ServiceStatusResult>("get_service_status");
-      setServiceStatus(status);
+      setServiceStatus((prev) =>
+        prev.backend_running === status.backend_running &&
+        prev.sidecar_running === status.sidecar_running &&
+        prev.backend_port === status.backend_port &&
+        prev.sidecar_port === status.sidecar_port
+          ? prev
+          : status
+      );
       if (status.backend_running && status.sidecar_running) {
-        setTtsState("running");
+        setTtsState((prev) => (prev === "running" ? prev : "running"));
       } else if (!busyOpRef.current) {
-        setTtsState("stopped");
+        setTtsState((prev) => (prev === "stopped" ? prev : "stopped"));
       }
     } catch {
       // 非 Tauri 浏览器预览模式静默忽略
@@ -318,6 +447,9 @@ export function App() {
   useEffect(() => {
     let unlistenLogs: (() => void) | null = null;
     let unlistenUpdate: (() => void) | null = null;
+    let unlistenModelDl: (() => void) | null = null;
+    let unlistenEnvBoot: (() => void) | null = null;
+    let unlistenImgDl: (() => void) | null = null;
     let disposed = false;
 
     void (async () => {
@@ -364,6 +496,90 @@ export function App() {
       } catch {
         // ignore in browser preview
       }
+
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        const unlisten = await listen<ModelDownloadProgress>(
+          "model-download-progress",
+          (event) => {
+            if (!disposed && event.payload) {
+              setModelDownloadProgress(event.payload);
+            }
+          }
+        );
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenModelDl = unlisten;
+        }
+      } catch {
+        // ignore in browser preview
+      }
+
+      try {
+        const curStatus = await getModelDownloadStatus();
+        if (!disposed && curStatus && curStatus.status !== "idle") {
+          setModelDownloadProgress(curStatus);
+        }
+      } catch {
+        // ignore
+      }
+
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        const unlisten = await listen<EnvBootstrapProgress>(
+          "env-bootstrap-progress",
+          (event) => {
+            if (!disposed && event.payload) {
+              setEnvBootstrapProgress(event.payload);
+            }
+          }
+        );
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenEnvBoot = unlisten;
+        }
+      } catch {
+        // ignore in browser preview
+      }
+
+      try {
+        const curBoot = await getEnvBootstrapStatus();
+        if (!disposed && curBoot && curBoot.status !== "idle") {
+          setEnvBootstrapProgress(curBoot);
+        }
+      } catch {
+        // ignore
+      }
+
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        const unlisten = await listen<ImageModelDownloadProgress>(
+          "image-model-download-progress",
+          (event) => {
+            if (!disposed && event.payload) {
+              setImageModelDownloadProgress(event.payload);
+            }
+          }
+        );
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenImgDl = unlisten;
+        }
+      } catch {
+        // ignore
+      }
+
+      try {
+        const curImgDl = await getImageModelDownloadStatus();
+        if (!disposed && curImgDl && curImgDl.status !== "idle") {
+          setImageModelDownloadProgress(curImgDl);
+        }
+      } catch {
+        // ignore
+      }
     })();
 
     void syncServiceStatus();
@@ -378,8 +594,193 @@ export function App() {
       window.clearInterval(pollTimer);
       if (unlistenLogs) unlistenLogs();
       if (unlistenUpdate) unlistenUpdate();
+      if (unlistenModelDl) unlistenModelDl();
+      if (unlistenEnvBoot) unlistenEnvBoot();
+      if (unlistenImgDl) unlistenImgDl();
     };
   }, [appendLog, syncServiceStatus, refreshVoiceModels]);
+
+  // 便携绿色整合包自动探测同级目录（无须手动配置路径）
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        let saved: string | null = null;
+        try {
+          saved = localStorage.getItem(VOICE_ROOT_STORAGE_KEY);
+        } catch {
+          saved = null;
+        }
+        const detected = await detectDefaultVoiceRoot(saved);
+        if (cancelled) return;
+        setDetectedRoot(detected);
+        if (
+          detected.root_dir &&
+          detected.root_dir !== voiceRootDir &&
+          (detected.is_portable ||
+            detected.has_backend ||
+            detected.has_sidecar ||
+            !saved)
+        ) {
+          setVoiceRootDir(detected.root_dir);
+          try {
+            localStorage.setItem(VOICE_ROOT_STORAGE_KEY, detected.root_dir);
+          } catch {
+            // ignore
+          }
+          appendLog(
+            "tts",
+            "info",
+            `已自动定位数据目录 (${detected.source}): ${detected.root_dir}`
+          );
+        }
+      } catch {
+        // ignore in browser preview
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const refreshModelCatalog = useCallback(async () => {
+    try {
+      const items = await listVoiceModelCatalog(voiceRootDir);
+      setModelCatalog(items);
+    } catch {
+      // ignore in browser preview
+    }
+  }, [voiceRootDir]);
+
+  const refreshPacks = useCallback(async () => {
+    setPacksLoading(true);
+    try {
+      const res = await listResourcePacks(voiceRootDir);
+      setPacks(res.packs);
+      setPacksCatalogHash(res.catalog_hash);
+      setPacksDir(res.packs_dir);
+    } catch {
+      // ignore in browser preview
+    } finally {
+      setPacksLoading(false);
+    }
+  }, [voiceRootDir]);
+
+  useEffect(() => {
+    void refreshModelCatalog();
+    void refreshPacks();
+  }, [refreshModelCatalog, refreshPacks]);
+
+  const handleStartModelDownload = useCallback(
+    async (
+      modelId: string,
+      sourcePreference = "auto",
+      customUrl?: string
+    ) => {
+      appendLog(
+        "tts",
+        "info",
+        `开始下载语音模型 ${modelId}（源策略: ${sourcePreference}）`
+      );
+      try {
+        const relPath = await startVoiceModelDownload({
+          rootDir: voiceRootDir,
+          modelId,
+          sourcePreference,
+          customUrl,
+          proxyUrl: updateConfig.proxy_url || undefined,
+          autoActivate: true,
+        });
+        appendLog("tts", "info", `模型下载完成并已激活: ${relPath}`);
+        await refreshVoiceModels();
+        await refreshModelCatalog();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        appendLog("tts", "warn", `模型下载未完成: ${msg}`);
+        await refreshModelCatalog();
+        throw err;
+      }
+    },
+    [
+      voiceRootDir,
+      updateConfig.proxy_url,
+      appendLog,
+      refreshVoiceModels,
+      refreshModelCatalog,
+    ]
+  );
+
+  const handleCancelModelDownload = useCallback(async () => {
+    try {
+      await cancelVoiceModelDownload();
+      appendLog("tts", "info", "已请求取消模型下载（保留断点文件）");
+      await refreshModelCatalog();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      appendLog("tts", "warn", `取消下载失败: ${msg}`);
+    }
+  }, [appendLog, refreshModelCatalog]);
+
+  const handleStartEnvBootstrap = useCallback(async () => {
+    const derivedManifestUrl = updateConfig.manifest_url
+      ? updateConfig.manifest_url.replace(/manifest\.json(\?.*)?$/i, "bootstrap-manifest.json")
+      : undefined;
+    appendLog("unpack", "info", `开始自动补全基础环境 -> ${voiceRootDir}`);
+    try {
+      const msg = await startEnvBootstrap({
+        rootDir: voiceRootDir,
+        manifestUrl: derivedManifestUrl,
+        mirrorPrefixes: updateConfig.mirror_prefixes,
+        allowDirectFallback: updateConfig.allow_direct_fallback,
+        proxyUrl: updateConfig.proxy_url || null,
+      });
+      pushToast("success", msg);
+      appendLog("unpack", "info", `[补全] ${msg}`);
+      const reDetected = await detectDefaultVoiceRoot(voiceRootDir);
+      setDetectedRoot(reDetected);
+      await refreshVoiceModels();
+      await refreshModelCatalog();
+      await refreshPacks();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      pushToast(msg.includes("已暂停") ? "info" : "error", msg);
+      appendLog("unpack", msg.includes("已暂停") ? "info" : "error", `[补全] ${msg}`);
+    }
+  }, [
+    voiceRootDir,
+    updateConfig,
+    appendLog,
+    pushToast,
+    refreshVoiceModels,
+    refreshModelCatalog,
+    refreshPacks,
+  ]);
+
+  const handleCancelEnvBootstrap = useCallback(async () => {
+    try {
+      await cancelEnvBootstrap();
+      pushToast("info", "已暂停基础环境补全（已保留断点）");
+      appendLog("unpack", "info", "[补全] 已暂停基础环境补全");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      pushToast("error", msg);
+    }
+  }, [appendLog, pushToast]);
+
+  const handleClearModelPart = useCallback(
+    async (modelId: string) => {
+      try {
+        await clearModelDownloadPart(voiceRootDir, modelId);
+        appendLog("tts", "info", `已清理 ${modelId} 未完成断点缓存`);
+        await refreshModelCatalog();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        appendLog("tts", "warn", `清理断点缓存失败: ${msg}`);
+      }
+    },
+    [voiceRootDir, appendLog, refreshModelCatalog]
+  );
 
   // 同步本地更新状态并在启动 4 秒后静默检查一次更新
   useEffect(() => {
@@ -592,9 +993,12 @@ export function App() {
   }, [themeMode]);
 
   const handleCycleTheme = () => {
-    setThemeMode((prev) =>
-      prev === "dark" ? "light" : prev === "light" ? "system" : "dark"
-    );
+    setThemeMode((prev) => {
+      if (prev === "system") {
+        return resolvedTheme === "dark" ? "light" : "dark";
+      }
+      return prev === "dark" ? "light" : "dark";
+    });
   };
 
   const sidecarUrl = `http://127.0.0.1:${SIDECAR_PORT}`;
@@ -719,6 +1123,66 @@ export function App() {
     }
   };
 
+  const notifySidecarReloadPacks = useCallback(() => {
+    if (!serviceStatus.sidecar_running) return;
+    void fetch(`${sidecarUrl}/api/v1/packs/reload`, { method: "POST" }).catch(() => {});
+  }, [serviceStatus.sidecar_running, sidecarUrl]);
+
+  const handleImportFilePaths = useCallback(
+    async (paths: string[]) => {
+      if (!paths || paths.length === 0) return;
+      try {
+        const res = await importDroppedFiles(voiceRootDir, paths);
+        for (const item of res.items) {
+          appendLog(
+            "unpack",
+            item.kind === "error" ? "error" : item.kind === "skipped" ? "warn" : "info",
+            `[导入] ${item.source_name}：${item.message}`
+          );
+        }
+        if (res.imported_count > 0) {
+          pushToast("success", `已成功导入 ${res.imported_count} 项文件`);
+        } else if (res.items.some((i) => i.kind === "error")) {
+          const firstErr = res.items.find((i) => i.kind === "error");
+          pushToast("error", firstErr?.message || "导入文件失败");
+        }
+        if (res.pack_imported) {
+          await refreshPacks();
+          notifySidecarReloadPacks();
+        }
+        if (res.model_imported) {
+          await refreshVoiceModels();
+          await refreshModelCatalog();
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        appendLog("unpack", "error", `导入失败: ${msg}`);
+        pushToast("error", `导入失败：${msg}`);
+      }
+    },
+    [
+      voiceRootDir,
+      appendLog,
+      pushToast,
+      refreshPacks,
+      notifySidecarReloadPacks,
+      refreshVoiceModels,
+      refreshModelCatalog,
+    ]
+  );
+
+  const handlePickAndImportPacks = useCallback(async () => {
+    try {
+      const picked = await pickImportPackFiles();
+      if (picked.length > 0) {
+        await handleImportFilePaths(picked);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      appendLog("unpack", "error", `打开文件选择框失败: ${msg}`);
+    }
+  }, [handleImportFilePaths, appendLog]);
+
   useEffect(() => {
     const clearDockedTimer = () => {
       if (dockedTimerRef.current !== null) {
@@ -727,16 +1191,19 @@ export function App() {
       }
     };
 
-    const triggerDocked = (summary: string) => {
+    const triggerDocked = (summary: string, paths?: string[]) => {
       clearDockedTimer();
       setDropFileSummary(summary);
       setDropPhase("docked");
       appendLog("unpack", "info", `已接收拖入文件：${summary}`);
+      if (paths && paths.length > 0) {
+        void handleImportFilePaths(paths);
+      }
       dockedTimerRef.current = window.setTimeout(() => {
         setDropPhase("none");
         setDropFileSummary("");
         dockedTimerRef.current = null;
-      }, 850);
+      }, 950);
     };
 
     let unlistenTauri: (() => void) | null = null;
@@ -761,7 +1228,7 @@ export function App() {
             setDropPhase(isPointOverCenterTarget(lx, ly) ? "target" : "window");
           } else if (payload.type === "drop") {
             const summary = summarizeFileNames(payload.paths);
-            triggerDocked(summary || "已接收拖入文件");
+            triggerDocked(summary || "已接收拖入文件", payload.paths);
           } else if (payload.type === "leave") {
             setDropPhase("none");
             setDropFileSummary("");
@@ -820,7 +1287,29 @@ export function App() {
       window.removeEventListener("dragleave", onDragLeave);
       window.removeEventListener("drop", onDrop);
     };
-  }, [appendLog]);
+  }, [appendLog, handleImportFilePaths]);
+
+  const handleStopTts = async () => {
+    if (busyOpRef.current || ttsState === "starting") return;
+    setServiceError("");
+    busyOpRef.current = true;
+    setTtsState("starting");
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const status = await invoke<ServiceStatusResult>("stop_voice_service");
+      setServiceStatus(status);
+      setTtsState(
+        status.backend_running && status.sidecar_running ? "running" : "stopped"
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setServiceError(`停止服务失败：${msg}`);
+      appendLog("tts", "error", `停止服务失败: ${msg}`);
+      setTtsState("stopped");
+    } finally {
+      busyOpRef.current = false;
+    }
+  };
 
   const handleToggleTts = async () => {
     if (busyOpRef.current || ttsState === "starting") return;
@@ -854,12 +1343,16 @@ export function App() {
       const status = await invoke<ServiceStatusResult>("start_voice_service", {
         rootDir: voiceRootDir,
         lanMode,
+        autoFirewall,
       });
       setServiceStatus(status);
       setTtsState(
         status.backend_running && status.sidecar_running ? "running" : "stopped"
       );
       void refreshVoiceModels();
+      void invoke<string>("check_firewall_status", { rootDir: voiceRootDir })
+        .then((res) => setFirewallAllowed(res === "yes" || res === "yes-any"))
+        .catch(() => {});
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setServiceError(msg);
@@ -912,8 +1405,27 @@ export function App() {
 
   const handleAllowFirewall = async (): Promise<string> => {
     const { invoke } = await import("@tauri-apps/api/core");
-    return invoke<string>("allow_firewall", { rootDir: voiceRootDir });
+    const msg = await invoke<string>("allow_firewall", { rootDir: voiceRootDir });
+    setFirewallAllowed(true);
+    return msg;
   };
+
+  useEffect(() => {
+    let cancelled = false;
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) =>
+        invoke<string>("check_firewall_status", { rootDir: voiceRootDir })
+      )
+      .then((res) => {
+        if (!cancelled) {
+          setFirewallAllowed(res === "yes" || res === "yes-any");
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [voiceRootDir]);
 
   const handleToggleExtAudio = useCallback(
     async (nextEnabled: boolean) => {
@@ -929,6 +1441,8 @@ export function App() {
           "info",
           `扩展音效包状态已更新：${saved ? "已启用" : "已停用"}`
         );
+        void refreshVoiceHubData();
+        notifySidecarReloadPacks();
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         appendLog("tts", "error", `切换扩展音效包失败: ${msg}`);
@@ -937,17 +1451,27 @@ export function App() {
     [voiceRootDir, appendLog]
   );
 
-  const visiblePacks: ResourcePack[] = extAudioPresent
+  const visiblePacks: PackSummary[] = extAudioPresent
     ? [
         ...packs,
         {
           pack_id: "ext-audio-pack",
-          name: "hidden-internal-name",
-          category: "extension",
+          name: "扩展素材包",
+          author: "",
           version: "v1.0",
-          size: "—",
-          enabled: extAudioEnabled,
+          description: "",
+          category: "extension",
           visibility: "hidden",
+          enabled: extAudioEnabled,
+          is_builtin: true,
+          origin: "builtin",
+          size_bytes: 0,
+          counts: { voices: 0, portraits: 0, ambient: 0, stickers: 0, total: 0 },
+          cover_data_url: null,
+          update_url: null,
+          voice_obfuscated: false,
+          storage_mode: "builtin",
+          order: 9999,
         },
       ]
     : packs;
@@ -957,14 +1481,54 @@ export function App() {
       void handleToggleExtAudio(!extAudioEnabled);
       return;
     }
+    const target = packs.find((p) => p.pack_id === packId);
+    if (!target) return;
+    const nextEnabled = !target.enabled;
     setPacks((prev) =>
-      prev.map((p) => (p.pack_id === packId ? { ...p, enabled: !p.enabled } : p))
+      prev.map((p) => (p.pack_id === packId ? { ...p, enabled: nextEnabled } : p))
     );
+    void toggleResourcePack(voiceRootDir, packId, nextEnabled)
+      .then(() => {
+        appendLog(
+          "unpack",
+          "info",
+          `资源包「${target.visibility === "hidden" ? "扩展素材包" : target.name}」已${
+            nextEnabled ? "启用" : "停用"
+          }`
+        );
+        void refreshPacks();
+        void refreshVoiceHubData();
+        void refreshGalleryData();
+        notifySidecarReloadPacks();
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        appendLog("unpack", "error", `切换资源包状态失败: ${msg}`);
+        void refreshPacks();
+      });
   };
 
   const handleRemovePack = (packId: string) => {
     if (packId === "ext-audio-pack") return;
-    setPacks((prev) => prev.filter((p) => p.pack_id !== packId));
+    const target = packs.find((p) => p.pack_id === packId);
+    void deleteResourcePack(voiceRootDir, packId)
+      .then(() => {
+        appendLog(
+          "unpack",
+          "info",
+          `已卸载资源包「${
+            target && target.visibility !== "hidden" ? target.name : packId
+          }」`
+        );
+        void refreshPacks();
+        void refreshVoiceHubData();
+        void refreshGalleryData();
+        notifySidecarReloadPacks();
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        appendLog("unpack", "error", `卸载资源包失败: ${msg}`);
+      });
   };
 
   const handleSaveFromStudioToGallery = async (payload: {
@@ -1082,10 +1646,12 @@ export function App() {
       >
         <TitleBar
           markStatus={titleMarkStatus}
-          lanReady={ttsState === "running"}
+          lanReady={serviceStatus.sidecar_running}
           lanPort={SIDECAR_PORT}
           themeMode={themeMode}
           onCycleTheme={handleCycleTheme}
+          onOpenGuide={() => setGuideOpen(true)}
+          closeToTray={closeToTray}
         />
 
         <div className="flex-1 min-h-0 flex">
@@ -1096,6 +1662,9 @@ export function App() {
             galleryCount={galleryItems.length}
             voiceCount={voices.length}
             updateBadge={updateBadge}
+            updateStatusLabel={updateStatusLabel}
+            packUpdateCount={packUpdateCount}
+            onOpenUpdates={handleOpenUpdates}
             supportHasUnread={
               activeTab !== "support" && hasUnseenIssueUpdates(supportIssues)
             }
@@ -1120,11 +1689,29 @@ export function App() {
                   onRefreshVoiceModels={() => void refreshVoiceModels()}
                   onSelectVoiceModel={handleSelectVoiceModel}
                   onAllowFirewall={handleAllowFirewall}
+                  autoFirewall={autoFirewall}
+                  onAutoFirewallChange={handleAutoFirewallChange}
+                  firewallAllowed={firewallAllowed}
                   onToggleTts={() => void handleToggleTts()}
+                  onStopTts={() => void handleStopTts()}
                   onNavigate={setActiveTab}
                   packCount={visiblePacks.length}
                   voiceCount={voices.length}
                   comfyConnected={comfyConnected}
+                  engineReady={
+                    detectedRoot
+                      ? detectedRoot.has_backend && detectedRoot.has_sidecar
+                      : true
+                  }
+                  markSettling={dashboardMarkSettling}
+                  envBootstrapProgress={envBootstrapProgress}
+                  onStartEnvBootstrap={() => void handleStartEnvBootstrap()}
+                  onCancelEnvBootstrap={() => void handleCancelEnvBootstrap()}
+                  modelDownloadProgress={modelDownloadProgress}
+                  onQuickDownloadModel={() =>
+                    void handleStartModelDownload("breeze-tts-2-q8_0", "auto")
+                  }
+                  onCancelModelDownload={() => void handleCancelModelDownload()}
                 />
               )}
               {activeTab === "voice-studio" && (
@@ -1143,6 +1730,7 @@ export function App() {
                   loading={voiceHubLoading}
                   error={voiceHubError}
                   onRefresh={refreshVoiceHubData}
+                  onToast={pushToast}
                   onAppendLog={appendLog}
                 />
               )}
@@ -1165,8 +1753,10 @@ export function App() {
               )}
               <div className={activeTab === "studio" ? "h-full" : "hidden"}>
                 <StudioPage
+                  rootDir={voiceRootDir}
                   comfyUrl={comfyUrl}
                   sidecarUrl={sidecarUrl}
+                  sidecarOnline={serviceStatus.sidecar_running}
                   folders={
                     galleryFolders.length > 0
                       ? galleryFolders.map((f) => f.name)
@@ -1178,20 +1768,57 @@ export function App() {
               </div>
               {activeTab === "packs" && (
                 <PacksPage
+                  rootDir={voiceRootDir}
+                  packsDir={packsDir}
+                  catalogHash={packsCatalogHash}
+                  loading={packsLoading}
                   packs={visiblePacks}
+                  updateConfig={updateConfig}
+                  onRefresh={() => void refreshPacks()}
+                  onImportPacks={() => void handlePickAndImportPacks()}
                   onTogglePack={handleTogglePack}
                   onRemovePack={handleRemovePack}
+                  onOpenSupport={() => setActiveTab("support")}
+                  onPackUpdated={() => {
+                    void refreshPacks();
+                    void refreshVoiceHubData();
+                    void refreshGalleryData();
+                    notifySidecarReloadPacks();
+                  }}
+                  onPackUpdateCountChange={setPackUpdateCount}
+                  onToast={pushToast}
+                  onAppendLog={appendLog}
                 />
               )}
               {activeTab === "engines" && (
                 <EnginesPage
                   comfyUrl={comfyUrl}
                   onComfyUrlChange={handleComfyUrlChange}
+                  comfyRootDir={comfyRootDir}
+                  onComfyRootDirChange={handleComfyRootDirChange}
                   comfyConnected={comfyConnected}
                   onComfyConnectedChange={setComfyConnected}
                   voiceRootDir={voiceRootDir}
                   onVoiceRootDirChange={handleVoiceRootDirChange}
-                  onVoiceModelsUpdated={() => void refreshVoiceModels()}
+                  onVoiceModelsUpdated={() => {
+                    void refreshVoiceModels();
+                    void refreshModelCatalog();
+                  }}
+                  modelCatalog={modelCatalog}
+                  modelDownloadProgress={modelDownloadProgress}
+                  onStartModelDownload={handleStartModelDownload}
+                  onCancelModelDownload={handleCancelModelDownload}
+                  onClearModelPart={handleClearModelPart}
+                  imageModelDownloadProgress={imageModelDownloadProgress}
+                  proxyUrl={updateConfig.proxy_url || undefined}
+                  onToast={pushToast}
+                  onAppendLog={appendLog}
+                />
+              )}
+              {activeTab === "recommendations" && (
+                <RecommendationsPage
+                  updateConfig={updateConfig}
+                  onToast={pushToast}
                   onAppendLog={appendLog}
                 />
               )}
@@ -1237,6 +1864,8 @@ export function App() {
                   onClearUpdateCache={() => void handleClearUpdateCache()}
                   sponsorAutoExpand={sponsorAutoExpand}
                   onSponsorAutoExpandChange={handleSponsorAutoExpandChange}
+                  closeToTray={closeToTray}
+                  onCloseToTrayChange={handleCloseToTrayChange}
                 />
               )}
             </div>
@@ -1245,6 +1874,10 @@ export function App() {
 
         <StatusBar
           ttsState={ttsState}
+          partialRunning={
+            ttsState === "stopped" &&
+            (serviceStatus.backend_running || serviceStatus.sidecar_running)
+          }
           ttsPort={SIDECAR_PORT}
           comfyConnected={comfyConnected}
           appVersion={updaterState?.shell_version || "0.1.0"}
@@ -1259,6 +1892,36 @@ export function App() {
         fileSummary={dropFileSummary}
         resolvedTheme={resolvedTheme}
       />
+      <GuideModal
+        open={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        engineReady={
+          detectedRoot
+            ? detectedRoot.has_backend && detectedRoot.has_sidecar
+            : true
+        }
+        voiceModelsCount={voiceScan?.models.length ?? 0}
+        comfyConnected={comfyConnected}
+        comfyRootDir={comfyRootDir}
+        onComfyRootDirChange={handleComfyRootDirChange}
+        firewallAllowed={firewallAllowed}
+        lanUrl={`http://${lanIp}:${SIDECAR_PORT}`}
+        mirrorPrefix={updateConfig.mirror_prefixes?.[0]}
+        proxyUrl={updateConfig.proxy_url || undefined}
+        envBootstrapProgress={envBootstrapProgress}
+        onStartEnvBootstrap={() => void handleStartEnvBootstrap()}
+        onCancelEnvBootstrap={() => void handleCancelEnvBootstrap()}
+        modelDownloadProgress={modelDownloadProgress}
+        onQuickDownloadVoiceModel={() =>
+          void handleStartModelDownload("breeze-tts-2-q8_0", "auto")
+        }
+        onCancelVoiceModelDownload={() => void handleCancelModelDownload()}
+        imageModelDownloadProgress={imageModelDownloadProgress}
+        onAllowFirewall={handleAllowFirewall}
+        onNavigate={setActiveTab}
+        onToast={pushToast}
+      />
+      <ToastViewport toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

@@ -34,6 +34,10 @@
   .font-mono {
     font-family: var(--font-mono);
   }
+
+  main {
+    scrollbar-gutter: stable;
+  }
 }
 
 ::-webkit-scrollbar {

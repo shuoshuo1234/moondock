@@ -15,6 +15,7 @@ import {
   AlertTriangle,
   Loader2,
   X,
+  Download,
 } from "lucide-react";
 import { MoonDockMark, type MarkStatus } from "../components/MoonDockMark";
 import type { NavTab } from "../components/Sidebar";
@@ -24,6 +25,16 @@ import {
   type VoiceModelInfo,
   type VoiceScanResult,
 } from "../lib/voiceService";
+import {
+  formatSpeed,
+  isModelDownloadActive,
+  type ModelDownloadProgress,
+} from "../lib/modelDownloader";
+import {
+  isEnvBootstrapActive,
+  type EnvBootstrapProgress,
+} from "../lib/bootstrapService";
+import { InfoHint } from "../components/InfoHint";
 
 interface DashboardPageProps {
   ttsState: "stopped" | "starting" | "running";
@@ -36,11 +47,23 @@ interface DashboardPageProps {
   onRefreshVoiceModels: () => void;
   onSelectVoiceModel: (model: VoiceModelInfo, hotRestart: boolean) => Promise<void>;
   onAllowFirewall: () => Promise<string>;
+  autoFirewall?: boolean;
+  onAutoFirewallChange?: (enabled: boolean) => void;
+  firewallAllowed?: boolean;
   onToggleTts: () => void;
+  onStopTts?: () => void;
   onNavigate: (tab: NavTab) => void;
   packCount: number;
   voiceCount?: number;
   comfyConnected: boolean;
+  engineReady?: boolean;
+  markSettling?: boolean;
+  envBootstrapProgress?: EnvBootstrapProgress | null;
+  onStartEnvBootstrap?: () => void;
+  onCancelEnvBootstrap?: () => void;
+  modelDownloadProgress?: ModelDownloadProgress | null;
+  onQuickDownloadModel?: () => void;
+  onCancelModelDownload?: () => void;
 }
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
@@ -54,11 +77,23 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onRefreshVoiceModels,
   onSelectVoiceModel,
   onAllowFirewall,
+  autoFirewall = true,
+  onAutoFirewallChange,
+  firewallAllowed = false,
   onToggleTts,
+  onStopTts,
   onNavigate,
   packCount,
   voiceCount = 0,
   comfyConnected,
+  engineReady = true,
+  markSettling = false,
+  envBootstrapProgress = null,
+  onStartEnvBootstrap,
+  onCancelEnvBootstrap,
+  modelDownloadProgress = null,
+  onQuickDownloadModel,
+  onCancelModelDownload,
 }) => {
   const [copied, setCopied] = useState(false);
   const [firewallBusy, setFirewallBusy] = useState(false);
@@ -97,8 +132,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const markStatus: MarkStatus =
     ttsState === "starting"
       ? "loading"
-      : ttsState === "running"
-      ? "running"
+      : markSettling
+      ? "settle"
       : "idle";
 
   const handleCopy = () => {
@@ -151,7 +186,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
   };
 
-  const readySteps = 1 + (models.length > 0 ? 1 : 0) + (packCount > 0 ? 1 : 0);
+  const readySteps =
+    (engineReady ? 1 : 0) + (models.length > 0 ? 1 : 0) + (packCount > 0 ? 1 : 0);
+  const modelDownloading = isModelDownloadActive(modelDownloadProgress);
+  const envBootstrapping = isEnvBootstrapActive(envBootstrapProgress);
+  const isPartialRunning =
+    ttsState === "stopped" &&
+    (serviceStatus.backend_running || serviceStatus.sidecar_running);
 
   return (
     <div className="space-y-5">
@@ -167,10 +208,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         {/* 左 65% (col-span-8)：Breeze TTS 2 主引擎卡片 */}
         <section className="col-span-12 lg:col-span-8 rounded-xl bg-[#141417] border border-white/[0.07] p-5 flex flex-col justify-between gap-4">
           <div className="flex items-start justify-between gap-4">
-            <div className="flex items-center gap-4">
-              <div className="w-12 h-12 rounded-xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center shrink-0">
+            <div className="flex items-center gap-3.5">
+              <div className="flex items-center justify-center shrink-0">
                 <MoonDockMark
-                  size={28}
+                  size={44}
                   status={markStatus}
                   className="text-zinc-50"
                 />
@@ -187,6 +228,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                           ? "bg-emerald-400"
                           : ttsState === "starting"
                           ? "bg-amber-400 animate-pulse"
+                          : isPartialRunning
+                          ? "bg-amber-400"
                           : "bg-zinc-600"
                       }`}
                     />
@@ -194,6 +237,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       ? "运行中"
                       : ttsState === "starting"
                       ? "处理中"
+                      : isPartialRunning
+                      ? "部分运行"
                       : "已停止"}
                   </span>
                 </div>
@@ -203,52 +248,61 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onToggleTts}
-              disabled={ttsState === "starting" || switchingModel}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[13px] font-medium transition-colors shrink-0 ${
-                ttsState === "running"
-                  ? "bg-white/[0.08] text-zinc-100 hover:bg-white/[0.12] border border-white/[0.08]"
-                  : "bg-zinc-50 text-zinc-950 hover:bg-zinc-200 disabled:opacity-60"
-              }`}
-            >
-              {ttsState === "running" ? (
-                <>
-                  <Square className="w-3.5 h-3.5 fill-current" />
-                  停止服务
-                </>
-              ) : ttsState === "starting" ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  处理中...
-                </>
-              ) : (
-                <>
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  启动服务
-                </>
+            <div className="flex items-center gap-2 shrink-0">
+              {isPartialRunning && onStopTts && (
+                <button
+                  type="button"
+                  onClick={onStopTts}
+                  disabled={switchingModel}
+                  title="停止后台残留的单边进程"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/[0.06] text-zinc-300 hover:bg-white/[0.11] hover:text-zinc-100 border border-white/[0.08] text-[12px] transition-colors"
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                  停止残留
+                </button>
               )}
-            </button>
+              <button
+                type="button"
+                onClick={onToggleTts}
+                disabled={ttsState === "starting" || switchingModel}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[13px] font-medium transition-colors shrink-0 ${
+                  ttsState === "running"
+                    ? "bg-white/[0.08] text-zinc-100 hover:bg-white/[0.12] border border-white/[0.08]"
+                    : "bg-zinc-50 text-zinc-950 hover:bg-zinc-200 disabled:opacity-60"
+                }`}
+              >
+                {ttsState === "running" ? (
+                  <>
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                    停止服务
+                  </>
+                ) : ttsState === "starting" ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    处理中...
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    {isPartialRunning ? "补全启动" : "启动服务"}
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           {/* 精简声音模型热切换选择器 */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2 rounded-lg bg-[#0D0D0F] border border-white/[0.06]">
-            <div className="flex items-center gap-2 text-[12px] text-zinc-400 shrink-0">
+          <div className="flex items-center gap-3 px-3 py-2 rounded-lg bg-[#0D0D0F] border border-white/[0.06]">
+            <div className="flex items-center text-[12px] text-zinc-400 shrink-0">
               <span>声音模型</span>
-              {activeModel && (
-                <span className="font-mono text-[10px] text-zinc-500">
-                  {formatBytes(activeModel.size_bytes)}
-                </span>
-              )}
             </div>
-            <div className="flex items-center gap-2 flex-1 min-w-[200px] justify-end">
+            <div className="flex items-center gap-2 flex-1 min-w-0">
               {models.length > 0 ? (
                 <select
                   value={activeModel?.rel_path ?? ""}
                   disabled={switchingModel || ttsState === "starting"}
                   onChange={(e) => handleModelSelectChange(e.target.value)}
-                  className="max-w-[300px] w-full px-2.5 py-1 rounded-md bg-[#141417] border border-white/[0.08] font-mono text-[11px] text-zinc-200 focus:outline-none focus:border-white/25 disabled:opacity-60"
+                  className="flex-1 min-w-0 w-full px-2.5 py-1 rounded-md bg-[#141417] border border-white/[0.08] font-mono text-[11px] text-zinc-200 focus:outline-none focus:border-white/25 disabled:opacity-60"
                 >
                   {!activeModel && (
                     <option value="" disabled>
@@ -266,9 +320,32 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   ))}
                 </select>
               ) : (
-                <span className="text-[11px] text-zinc-500">
-                  {voiceScan?.error || "未检测到本地语音模型"}
-                </span>
+                <div className="flex items-center justify-between gap-2 flex-1 min-w-0">
+                  <span className="text-[11px] text-zinc-500 truncate">
+                    {modelDownloading
+                      ? `下载中 ${Math.round(modelDownloadProgress?.percent ?? 0)}%`
+                      : voiceScan?.error || "未检测到本地语音模型"}
+                  </span>
+                  {modelDownloading && onCancelModelDownload ? (
+                    <button
+                      type="button"
+                      onClick={() => void onCancelModelDownload()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white/[0.08] hover:bg-white/[0.14] text-zinc-200 text-[11px] font-medium transition-colors shrink-0"
+                    >
+                      <Square className="w-2.5 h-2.5 fill-current" />
+                      暂停
+                    </button>
+                  ) : !modelDownloading && onQuickDownloadModel ? (
+                    <button
+                      type="button"
+                      onClick={onQuickDownloadModel}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-50 text-zinc-950 hover:bg-zinc-200 text-[11px] font-medium transition-colors shrink-0"
+                    >
+                      <Download className="w-3 h-3" />
+                      一键下载
+                    </button>
+                  ) : null}
+                </div>
               )}
               <button
                 type="button"
@@ -344,7 +421,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-[#09090B] border border-white/[0.06]">
-              <span className="font-mono text-[11px] text-zinc-300 truncate">
+              <span
+                title={lanUrl}
+                className="font-mono text-[11px] text-zinc-300 select-all truncate"
+              >
                 {lanUrl}
               </span>
               <button
@@ -361,21 +441,38 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </button>
             </div>
 
-            <button
-              type="button"
-              disabled={firewallBusy}
-              onClick={() => void handleFirewallClick()}
-              className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-md bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-[12px] text-zinc-300 transition-colors disabled:opacity-60"
-            >
-              {firewallBusy ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-400" />
-              ) : (
-                <ShieldCheck className="w-3.5 h-3.5 text-zinc-400" />
-              )}
-              {firewallBusy ? "等待 UAC 授权..." : "一键放行防火墙 (7881)"}
-            </button>
+            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-white/[0.04] border border-white/[0.06] text-[12px]">
+              <label className="flex items-center gap-2 text-zinc-300 cursor-pointer min-w-0">
+                <input
+                  type="checkbox"
+                  checked={autoFirewall}
+                  onChange={(e) => onAutoFirewallChange?.(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-zinc-100 shrink-0"
+                />
+                <span className="truncate">运行自动放行防火墙</span>
+              </label>
 
-            {firewallNotice && (
+              {firewallAllowed ? (
+                <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400 shrink-0">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  已放行
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={firewallBusy}
+                  onClick={() => void handleFirewallClick()}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/[0.08] hover:bg-white/[0.14] text-[11px] text-zinc-200 transition-colors disabled:opacity-60 shrink-0"
+                >
+                  {firewallBusy && (
+                    <Loader2 className="w-3 h-3 animate-spin text-zinc-300" />
+                  )}
+                  {firewallBusy ? "授权中" : "立即放行"}
+                </button>
+              )}
+            </div>
+
+            {firewallNotice && !firewallAllowed && (
               <div className="text-[11px] text-zinc-400 leading-snug">
                 {firewallNotice}
               </div>
@@ -398,20 +495,82 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
           {/* 1. 语音引擎 */}
           <div className="rounded-xl bg-[#141417] border border-white/[0.07] p-4 flex flex-col justify-between gap-3">
-            <div className="flex items-start justify-between">
-              <div>
-                <div className="text-[13px] font-medium text-zinc-100">
-                  1. 语音引擎
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-[13px] font-medium text-zinc-100">
+                  <span>1. 语音引擎</span>
+                  {!engineReady && (
+                    <InfoHint text="单文件运行时可一键从国内镜像自动补全推理引擎、侧车与基础音色/音效，支持断点续传且不覆盖已有个人素材。" />
+                  )}
                 </div>
-                <div className="text-[11px] text-zinc-400 mt-0.5">
-                  本地程序已就位
+                <div className="text-[11px] text-zinc-400 mt-0.5 truncate">
+                  {envBootstrapping
+                    ? `${envBootstrapProgress?.component_label || "正在补全"} · ${
+                        envBootstrapProgress?.status === "extracting"
+                          ? "校验解压中"
+                          : formatSpeed(envBootstrapProgress?.speed_bps ?? 0)
+                      }`
+                    : engineReady
+                    ? "本地程序已就位"
+                    : "缺少运行环境，可一键补全"}
                 </div>
               </div>
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              {engineReady ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              ) : envBootstrapping ? (
+                <Loader2 className="w-4 h-4 text-zinc-300 animate-spin shrink-0" />
+              ) : (
+                <span className="w-2 h-2 rounded-full bg-amber-400 mt-1 shrink-0" />
+              )}
             </div>
-            <div className="font-mono text-[11px] text-zinc-500 truncate">
-              {voiceScan?.root_dir || "E:\\C\\MoonVoice"}
-            </div>
+            {envBootstrapping ? (
+              <div className="space-y-1.5">
+                <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
+                  <div
+                    className="h-full bg-zinc-100 transition-all duration-300"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.max(4, envBootstrapProgress?.percent ?? 0)
+                      )}%`,
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] text-zinc-400 truncate">
+                    {envBootstrapProgress?.step_total
+                      ? `${envBootstrapProgress.step_index}/${envBootstrapProgress.step_total} · `
+                      : ""}
+                    {Math.round(envBootstrapProgress?.percent ?? 0)}%
+                  </span>
+                  {onCancelEnvBootstrap && (
+                    <button
+                      type="button"
+                      onClick={onCancelEnvBootstrap}
+                      className="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[10px] text-zinc-300 transition-colors shrink-0"
+                    >
+                      暂停
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] text-zinc-500 truncate">
+                  {voiceScan?.root_dir || "自动探测中..."}
+                </span>
+                {!engineReady && onStartEnvBootstrap && (
+                  <button
+                    type="button"
+                    onClick={onStartEnvBootstrap}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-50 text-zinc-950 hover:bg-zinc-200 text-[11px] font-medium transition-colors shrink-0"
+                  >
+                    <Download className="w-3 h-3" />
+                    一键补全
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* 2. 声音模型 */}
@@ -422,29 +581,78 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   2. 声音模型
                 </div>
                 <div className="text-[11px] text-zinc-400 mt-0.5 truncate">
-                  {activeModel
+                  {modelDownloading
+                    ? `${modelDownloadProgress?.source_label || "正在下载"} · ${formatSpeed(
+                        modelDownloadProgress?.speed_bps ?? 0
+                      )}`
+                    : activeModel
                     ? `${activeModel.name} (${formatBytes(activeModel.size_bytes)})`
-                    : "还没找到模型"}
+                    : "还没找到模型，可一键下载"}
                 </div>
               </div>
               {models.length > 0 ? (
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              ) : modelDownloading ? (
+                <Loader2 className="w-4 h-4 text-zinc-300 animate-spin shrink-0" />
               ) : (
                 <span className="w-2 h-2 rounded-full bg-amber-400 mt-1 shrink-0" />
               )}
             </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-mono text-[11px] text-zinc-500">
-                {models.length > 0 ? `找到 ${models.length} 个模型` : "去选目录"}
-              </span>
-              <button
-                type="button"
-                onClick={() => onNavigate("engines")}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.1] text-[11px] text-zinc-200 transition-colors"
-              >
-                去看看
-              </button>
-            </div>
+            {modelDownloading ? (
+              <div className="space-y-1.5">
+                <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
+                  <div
+                    className="h-full bg-zinc-100 transition-all duration-300"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.max(2, modelDownloadProgress?.percent ?? 0)
+                      )}%`,
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] text-zinc-400">
+                    {Math.round(modelDownloadProgress?.percent ?? 0)}% ·{" "}
+                    {formatBytes(modelDownloadProgress?.downloaded_bytes ?? 0)}
+                  </span>
+                  {onCancelModelDownload && (
+                    <button
+                      type="button"
+                      onClick={onCancelModelDownload}
+                      className="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[10px] text-zinc-300 transition-colors"
+                    >
+                      暂停
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] text-zinc-500 truncate">
+                  {models.length > 0 ? `找到 ${models.length} 个模型` : "多源免梯下载"}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {models.length === 0 && onQuickDownloadModel && (
+                    <button
+                      type="button"
+                      onClick={onQuickDownloadModel}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-50 text-zinc-950 hover:bg-zinc-200 text-[11px] font-medium transition-colors"
+                    >
+                      <Download className="w-3 h-3" />
+                      一键下载
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate("engines")}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.1] text-[11px] text-zinc-200 transition-colors"
+                  >
+                    {models.length > 0 ? "管理" : "选源"}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* 3. 声音素材 */}

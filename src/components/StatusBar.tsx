@@ -22,7 +22,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   partialRunning = false,
   ttsPort,
   comfyConnected,
-  appVersion = "0.1.3",
+  appVersion = "0.1.4",
   updateBadge = null,
   updateStatusLabel = "",
   checkingUpdates = false,

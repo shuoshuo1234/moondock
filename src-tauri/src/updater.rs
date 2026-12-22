@@ -1886,12 +1886,18 @@ pub async fn upgrade_shell_exe(
         let script_path = std::env::temp_dir().join(format!("moondock-self-update-{}.ps1", ts));
         let target_ps = current_exe.to_string_lossy().replace('\'', "''");
         let new_ps = new_exe_path.to_string_lossy().replace('\'', "''");
+        let target_dir = current_exe
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| exe_dir.to_string_lossy().to_string());
+        let target_dir_ps = target_dir.replace('\'', "''");
         let backup_ps = format!("{}.old", target_ps);
         let self_ps = script_path.to_string_lossy().replace('\'', "''");
 
         let ps_script = format!(
-            "$ErrorActionPreference = 'SilentlyContinue'\r\n\
+            "\u{FEFF}$ErrorActionPreference = 'SilentlyContinue'\r\n\
              $target = '{target}'\r\n\
+             $targetDir = '{target_dir}'\r\n\
              $newExe = '{new_exe}'\r\n\
              $bakExe = '{bak_exe}'\r\n\
              $self   = '{self_script}'\r\n\
@@ -1917,10 +1923,15 @@ pub async fn upgrade_shell_exe(
              }}\r\n\
              if ($replaced) {{\r\n\
                if (Test-Path -LiteralPath $bakExe) {{ Remove-Item -LiteralPath $bakExe -Force -ErrorAction SilentlyContinue }}\r\n\
-               Start-Process -FilePath $target\r\n\
+               if ($targetDir -and (Test-Path -LiteralPath $targetDir)) {{\r\n\
+                 Start-Process -FilePath $target -WorkingDirectory $targetDir\r\n\
+               }} else {{\r\n\
+                 Start-Process -FilePath $target\r\n\
+               }}\r\n\
              }}\r\n\
              Remove-Item -LiteralPath $self -Force -ErrorAction SilentlyContinue\r\n",
             target = target_ps,
+            target_dir = target_dir_ps,
             new_exe = new_ps,
             bak_exe = backup_ps,
             self_script = self_ps,
@@ -1947,9 +1958,9 @@ pub async fn upgrade_shell_exe(
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
-            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            helper.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+            helper.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
         }
         helper
             .spawn()
@@ -2278,7 +2289,7 @@ pub async fn relocate_and_upgrade_existing(
         record_last_install_dir(&target_path);
 
         let ps_script = format!(
-            "$ErrorActionPreference = 'SilentlyContinue'\r\n\
+            "\u{FEFF}$ErrorActionPreference = 'SilentlyContinue'\r\n\
              $srcExe = '{src}'\r\n\
              $dstExe = '{dst}'\r\n\
              $dstDir = '{dst_dir}'\r\n\
@@ -2342,9 +2353,9 @@ pub async fn relocate_and_upgrade_existing(
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
-            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            helper.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+            helper.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
         }
         helper
             .spawn()

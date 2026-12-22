@@ -42,11 +42,18 @@ interface SettingsPageProps {
   updaterState: UpdaterStateResponse | null;
   updateCheck: UpdateCheckResult | null;
   updateProgress: UpdateProgressEvent | null;
-  updateBusy: "idle" | "checking" | "staging" | "applying" | "rolling_back";
+  updateBusy:
+    | "idle"
+    | "checking"
+    | "staging"
+    | "applying"
+    | "rolling_back"
+    | "upgrading_shell";
   updateNotice: { type: "info" | "success" | "error"; text: string } | null;
   onCheckUpdates: () => void;
   onStageUpdates: () => void;
   onApplyUpdate: () => void;
+  onUpgradeShell?: () => void;
   onRollbackUpdate: () => void;
   onClearUpdateCache: () => void;
   sponsorAutoExpand: boolean;
@@ -72,6 +79,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onCheckUpdates,
   onStageUpdates,
   onApplyUpdate,
+  onUpgradeShell,
   onRollbackUpdate,
   onClearUpdateCache,
   sponsorAutoExpand,
@@ -379,16 +387,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     <span className="font-mono text-[13px] text-zinc-100">
                       v{shellVersion}
                     </span>
-                    {updateCheck?.shell_update_available && updateCheck.shell_release_url && (
-                      <button
-                        type="button"
-                        onClick={() => void openExternal(updateCheck.shell_release_url!)}
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-mono text-[10px] hover:bg-amber-500/25"
-                      >
-                        v{updateCheck.shell_latest}
-                        <ExternalLink className="w-2.5 h-2.5" />
-                      </button>
-                    )}
+                    {updateCheck?.shell_update_available &&
+                      (updateCheck.shell_download_url || updateCheck.shell_release_url) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void openExternal(
+                              updateCheck.shell_release_url ||
+                                updateCheck.shell_download_url!
+                            )
+                          }
+                          title="前往 GitHub Release 页面查看更新日志"
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-mono text-[10px] hover:bg-amber-500/25"
+                        >
+                          v{updateCheck.shell_latest}
+                          <ExternalLink className="w-2.5 h-2.5" />
+                        </button>
+                      )}
                   </div>
                 </div>
 
@@ -448,6 +463,30 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   )}
                   检查更新
                 </button>
+
+                {updateCheck?.shell_update_available &&
+                  (updateCheck.shell_download_url || updateCheck.shell_release_url) &&
+                  onUpgradeShell && (
+                    <button
+                      type="button"
+                      disabled={busyAny}
+                      onClick={onUpgradeShell}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-amber-400 hover:bg-amber-300 text-[12px] font-medium text-zinc-950 disabled:opacity-60 transition-colors"
+                    >
+                      {updateBusy === "upgrading_shell" ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      {updateBusy === "upgrading_shell"
+                        ? "正在下载并替换重启..."
+                        : `一键升级桌面端 v${updateCheck.shell_latest || "新版"}${
+                            updateCheck.shell_size
+                              ? `（${formatBytes(updateCheck.shell_size)}）`
+                              : ""
+                          }`}
+                    </button>
+                  )}
 
                 {updateCheck && updateCheck.diffs.length > 0 && !pending && (
                   <button

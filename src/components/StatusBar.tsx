@@ -1,4 +1,5 @@
 import React from "react";
+import { Check, RefreshCw } from "lucide-react";
 import type { UpdateBadgeState } from "./Sidebar";
 
 interface StatusBarProps {
@@ -9,6 +10,9 @@ interface StatusBarProps {
   appVersion?: string;
   updateBadge?: UpdateBadgeState;
   updateStatusLabel?: string;
+  checkingUpdates?: boolean;
+  quickHint?: string;
+  onQuickCheckUpdates?: () => void;
   onOpenUpdates?: () => void;
 }
 
@@ -17,9 +21,12 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   partialRunning = false,
   ttsPort,
   comfyConnected,
-  appVersion = "0.1.0",
+  appVersion = "0.1.1",
   updateBadge = null,
   updateStatusLabel = "",
+  checkingUpdates = false,
+  quickHint = "",
+  onQuickCheckUpdates,
   onOpenUpdates,
 }) => {
   const ttsDot =
@@ -40,16 +47,26 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       ? "TTS 部分运行"
       : "TTS 已停止";
 
-  const pillClass =
-    updateBadge === "ready"
-      ? "text-emerald-300 hover:text-emerald-200"
-      : updateBadge === "downloading"
-      ? "text-sky-300 hover:text-sky-200"
-      : updateBadge === "available"
-      ? "text-amber-300 hover:text-amber-200"
-      : updateBadge === "error"
-      ? "text-rose-300 hover:text-rose-200"
-      : "text-zinc-500 hover:text-zinc-300";
+  const hasActionableUpdate =
+    updateBadge === "available" ||
+    updateBadge === "ready" ||
+    updateBadge === "downloading";
+
+  const pillClass = checkingUpdates
+    ? "text-zinc-200"
+    : quickHint && !hasActionableUpdate
+    ? quickHint.includes("失败")
+      ? "text-rose-300"
+      : "text-emerald-300"
+    : updateBadge === "ready"
+    ? "text-emerald-300 hover:text-emerald-200"
+    : updateBadge === "downloading"
+    ? "text-sky-300 hover:text-sky-200"
+    : updateBadge === "available"
+    ? "text-amber-300 hover:text-amber-200"
+    : updateBadge === "error"
+    ? "text-rose-300 hover:text-rose-200"
+    : "text-zinc-500 hover:text-zinc-200";
 
   const pillDot =
     updateBadge === "ready"
@@ -61,6 +78,29 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       : updateBadge === "error"
       ? "bg-rose-400"
       : "";
+
+  const displayText = checkingUpdates
+    ? "检查更新中..."
+    : quickHint && !hasActionableUpdate
+    ? quickHint
+    : updateStatusLabel || `v${appVersion}`;
+
+  const handleVersionClick = () => {
+    if (checkingUpdates) return;
+    if (hasActionableUpdate) {
+      onOpenUpdates?.();
+    } else if (onQuickCheckUpdates) {
+      onQuickCheckUpdates();
+    } else {
+      onOpenUpdates?.();
+    }
+  };
+
+  const versionTitle = checkingUpdates
+    ? "正在检查更新..."
+    : hasActionableUpdate
+    ? "发现可用更新，点击前往一键升级"
+    : `当前版本 v${appVersion}（单击原地检查更新，双击打开更新设置）`;
 
   return (
     <footer className="h-[28px] shrink-0 px-3.5 bg-[#0D0D0F] border-t border-white/[0.06] flex items-center justify-between font-mono text-[11px] text-zinc-400 select-none">
@@ -86,12 +126,21 @@ export const StatusBar: React.FC<StatusBarProps> = ({
         <span>VRAM {ttsState === "running" ? "4.2" : "0.6"}/12.0 GB</span>
         <button
           type="button"
-          onClick={onOpenUpdates}
-          title="查看更新与国内加速源设置"
-          className={`inline-flex items-center gap-1.5 transition-colors cursor-pointer ${pillClass}`}
+          onClick={handleVersionClick}
+          onDoubleClick={onOpenUpdates}
+          title={versionTitle}
+          className={`group inline-flex items-center gap-1.5 px-1.5 py-0.5 -mr-1.5 rounded transition-colors cursor-pointer hover:bg-white/[0.04] ${pillClass}`}
         >
-          {updateBadge && <span className={`w-1.5 h-1.5 rounded-full ${pillDot}`} />}
-          <span>{updateStatusLabel || `v${appVersion}-dev`}</span>
+          {checkingUpdates ? (
+            <RefreshCw className="w-3 h-3 animate-spin shrink-0" />
+          ) : quickHint && !hasActionableUpdate && !quickHint.includes("失败") ? (
+            <Check className="w-3 h-3 shrink-0" />
+          ) : updateBadge && updateBadge !== "error" ? (
+            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${pillDot}`} />
+          ) : (
+            <RefreshCw className="w-2.5 h-2.5 shrink-0 opacity-0 group-hover:opacity-80 transition-opacity" />
+          )}
+          <span>{displayText}</span>
         </button>
       </div>
     </footer>

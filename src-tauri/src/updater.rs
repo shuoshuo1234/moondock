@@ -192,6 +192,10 @@ pub struct ManifestShellInfo {
     pub release_url: Option<String>,
     #[serde(default)]
     pub download_url: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -259,6 +263,9 @@ pub struct UpdateCheckResult {
     pub shell_latest: Option<String>,
     pub shell_update_available: bool,
     pub shell_release_url: Option<String>,
+    pub shell_download_url: Option<String>,
+    pub shell_sha256: Option<String>,
+    pub shell_size: Option<u64>,
     pub sidecar_current: Option<String>,
     pub sidecar_latest: Option<String>,
     pub runtime_current: Option<String>,
@@ -1028,7 +1035,16 @@ pub async fn check_for_updates(
         let shell_release_url = manifest
             .shell
             .as_ref()
-            .and_then(|s| s.download_url.clone().filter(|u| !u.is_empty()).or_else(|| s.release_url.clone()));
+            .and_then(|s| s.release_url.clone().filter(|u| !u.is_empty()).or_else(|| s.download_url.clone()));
+        let shell_download_url = manifest
+            .shell
+            .as_ref()
+            .and_then(|s| s.download_url.clone().filter(|u| !u.is_empty()));
+        let shell_sha256 = manifest
+            .shell
+            .as_ref()
+            .and_then(|s| s.sha256.clone().filter(|h| !h.trim().is_empty()));
+        let shell_size = manifest.shell.as_ref().and_then(|s| s.size);
 
         emit_service_log(
             &app,
@@ -1048,6 +1064,9 @@ pub async fn check_for_updates(
             shell_latest,
             shell_update_available,
             shell_release_url,
+            shell_download_url,
+            shell_sha256,
+            shell_size,
             sidecar_current: state.applied_sidecar_version,
             sidecar_latest: manifest.layers.sidecar.as_ref().map(|l| l.version.clone()),
             runtime_current: state.applied_runtime_version,
@@ -1687,6 +1706,268 @@ pub fn clear_update_cache(root_dir: String) -> Result<UpdaterStateResponse, Stri
     state.pending_update = None;
     write_state(&root, &state)?;
     Ok(build_state_response(&root))
+}
+
+#[tauri::command]
+pub async fn upgrade_shell_exe(
+    app: AppHandle,
+    config: UpdateConfig,
+    download_url: String,
+    expected_sha256: Option<String>,
+    expected_size: Option<u64>,
+    target_version: Option<String>,
+) -> Result<String, String> {
+    let app_for_task = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let current_exe = std::env::current_exe()
+            .map_err(|e| format!("无法获取当前程序路径: {}", e))?;
+        let exe_ext = current_exe
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if !exe_ext.eq_ignore_ascii_case("exe") {
+            return Err("当前运行环境不是 Windows 可执行文件，无法执行自替换升级".to_string());
+        }
+        let exe_dir = current_exe
+            .parent()
+            .ok_or_else(|| "无法定位程序所在目录".to_string())?;
+
+        let candidates = build_candidate_urls(
+            &download_url,
+            &config.mirror_prefixes,
+            config.allow_direct_fallback,
+        )?;
+        let proxy = config.proxy_url.as_deref();
+        let ver_label = target_version
+            .as_deref()
+            .map(|s| s.trim().trim_start_matches('v'))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("新版")
+            .to_string();
+
+        let ts = now_unix_secs();
+        let new_exe_path = exe_dir.join(format!(".moondock-upgrade-{}.exe.new", ts));
+        let _ = fs::remove_file(&new_exe_path);
+
+        let est_size = expected_size.unwrap_or(0);
+        emit_progress(
+            &app_for_task,
+            UpdateProgressEvent {
+                phase: "downloading".to_string(),
+                file_path: "MoonDock.exe".to_string(),
+                file_index: 1,
+                total_files: 1,
+                file_downloaded_bytes: 0,
+                file_total_bytes: est_size,
+                overall_downloaded_bytes: 0,
+                overall_total_bytes: est_size,
+                mirror_label: String::new(),
+                message: format!("正在下载 MoonDock v{} 主程序...", ver_label),
+            },
+        );
+
+        let mut downloaded_ok = false;
+        let mut used_mirror = String::new();
+        let mut last_err = String::new();
+        for (mirror_label, cand_url) in &candidates {
+            let _ = fs::remove_file(&new_exe_path);
+            emit_service_log(
+                &app_for_task,
+                "info",
+                format!(
+                    "[updater] 开始下载 L1 主程序 MoonDock v{}（{}）...",
+                    ver_label, mirror_label
+                ),
+            );
+            match download_file_resumable(
+                &app_for_task,
+                cand_url,
+                &new_exe_path,
+                est_size,
+                proxy,
+                1,
+                1,
+                "MoonDock.exe",
+                0,
+                est_size,
+                mirror_label,
+                false,
+            ) {
+                Ok(()) => {
+                    downloaded_ok = true;
+                    used_mirror = mirror_label.clone();
+                    break;
+                }
+                Err(e) => {
+                    last_err = format!("{} 失败: {}", mirror_label, e);
+                    emit_service_log(
+                        &app_for_task,
+                        "warn",
+                        format!("[updater] 主程序下载源 {} 失败，切换下一源: {}", mirror_label, e),
+                    );
+                }
+            }
+        }
+
+        if !downloaded_ok {
+            let _ = fs::remove_file(&new_exe_path);
+            return Err(format!("下载新版 MoonDock.exe 失败：{}", last_err));
+        }
+
+        emit_progress(
+            &app_for_task,
+            UpdateProgressEvent {
+                phase: "verifying".to_string(),
+                file_path: "MoonDock.exe".to_string(),
+                file_index: 1,
+                total_files: 1,
+                file_downloaded_bytes: est_size,
+                file_total_bytes: est_size,
+                overall_downloaded_bytes: est_size,
+                overall_total_bytes: est_size,
+                mirror_label: used_mirror.clone(),
+                message: "正在校验新主程序完整性...".to_string(),
+            },
+        );
+
+        let actual_size = fs::metadata(&new_exe_path).map(|m| m.len()).unwrap_or(0);
+        if actual_size < 512 * 1024 {
+            let _ = fs::remove_file(&new_exe_path);
+            return Err(format!(
+                "下载的主程序体积异常（仅 {} 字节），已中止覆盖以保护原程序",
+                actual_size
+            ));
+        }
+        let mut magic = [0u8; 2];
+        let mut f = File::open(&new_exe_path).map_err(|e| format!("读取下载文件失败: {}", e))?;
+        f.read_exact(&mut magic)
+            .map_err(|e| format!("校验可执行文件头失败: {}", e))?;
+        drop(f);
+        if &magic != b"MZ" {
+            let _ = fs::remove_file(&new_exe_path);
+            return Err("下载文件不是有效的 Windows 可执行文件（可能命中了镜像错误页），已取消替换".to_string());
+        }
+
+        if let Some(ref exp_raw) = expected_sha256 {
+            let exp = exp_raw.trim().to_ascii_lowercase();
+            if exp.len() == 64 {
+                let actual_hash = sha256_file(&new_exe_path)?;
+                if actual_hash != exp {
+                    let _ = fs::remove_file(&new_exe_path);
+                    return Err(format!(
+                        "SHA-256 校验未通过（期望 {}，实际 {}），已自动丢弃",
+                        &exp[..12],
+                        &actual_hash[..12]
+                    ));
+                }
+            }
+        }
+
+        emit_progress(
+            &app_for_task,
+            UpdateProgressEvent {
+                phase: "applying".to_string(),
+                file_path: "MoonDock.exe".to_string(),
+                file_index: 1,
+                total_files: 1,
+                file_downloaded_bytes: actual_size,
+                file_total_bytes: actual_size,
+                overall_downloaded_bytes: actual_size,
+                overall_total_bytes: actual_size,
+                mirror_label: used_mirror.clone(),
+                message: format!("校验通过，正在替换并重启 MoonDock v{}...", ver_label),
+            },
+        );
+
+        stop_managed_sidecar();
+        stop_managed_backend();
+
+        let pid = std::process::id();
+        let script_path = std::env::temp_dir().join(format!("moondock-self-update-{}.ps1", ts));
+        let target_ps = current_exe.to_string_lossy().replace('\'', "''");
+        let new_ps = new_exe_path.to_string_lossy().replace('\'', "''");
+        let backup_ps = format!("{}.old", target_ps);
+        let self_ps = script_path.to_string_lossy().replace('\'', "''");
+
+        let ps_script = format!(
+            "$ErrorActionPreference = 'SilentlyContinue'\r\n\
+             $target = '{target}'\r\n\
+             $newExe = '{new_exe}'\r\n\
+             $bakExe = '{bak_exe}'\r\n\
+             $self   = '{self_script}'\r\n\
+             for ($i = 0; $i -lt 100; $i++) {{\r\n\
+               if (-not (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ break }}\r\n\
+               Start-Sleep -Milliseconds 200\r\n\
+             }}\r\n\
+             Start-Sleep -Milliseconds 350\r\n\
+             $replaced = $false\r\n\
+             for ($try = 0; $try -lt 20; $try++) {{\r\n\
+               try {{\r\n\
+                 if (Test-Path -LiteralPath $bakExe) {{ Remove-Item -LiteralPath $bakExe -Force -ErrorAction SilentlyContinue }}\r\n\
+                 if (Test-Path -LiteralPath $target) {{ Move-Item -LiteralPath $target -Destination $bakExe -Force -ErrorAction Stop }}\r\n\
+                 Move-Item -LiteralPath $newExe -Destination $target -Force -ErrorAction Stop\r\n\
+                 $replaced = $true\r\n\
+                 break\r\n\
+               }} catch {{\r\n\
+                 if (-not (Test-Path -LiteralPath $target) -and (Test-Path -LiteralPath $bakExe)) {{\r\n\
+                   Move-Item -LiteralPath $bakExe -Destination $target -Force -ErrorAction SilentlyContinue\r\n\
+                 }}\r\n\
+                 Start-Sleep -Milliseconds 300\r\n\
+               }}\r\n\
+             }}\r\n\
+             if ($replaced) {{\r\n\
+               if (Test-Path -LiteralPath $bakExe) {{ Remove-Item -LiteralPath $bakExe -Force -ErrorAction SilentlyContinue }}\r\n\
+               Start-Process -FilePath $target\r\n\
+             }}\r\n\
+             Remove-Item -LiteralPath $self -Force -ErrorAction SilentlyContinue\r\n",
+            target = target_ps,
+            new_exe = new_ps,
+            bak_exe = backup_ps,
+            self_script = self_ps,
+            pid = pid
+        );
+
+        fs::write(&script_path, ps_script)
+            .map_err(|e| format!("写出自更新脚本失败: {}", e))?;
+
+        let mut helper = Command::new("powershell.exe");
+        helper
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+            ])
+            .arg(&script_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            helper.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+        }
+        helper
+            .spawn()
+            .map_err(|e| format!("启动自替换进程失败: {}", e))?;
+
+        let app_exit = app_for_task.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(450));
+            crate::request_clean_exit(&app_exit);
+        });
+
+        Ok(format!(
+            "已通过「{}」下载并校验 MoonDock v{}，正在自动覆盖并重启...",
+            used_mirror, ver_label
+        ))
+    })
+    .await
+    .map_err(|e| format!("主程序自更新任务异常: {}", e))?
 }
 
 #[cfg(test)]

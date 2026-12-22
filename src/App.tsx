@@ -294,8 +294,10 @@ export function App() {
   const [updateCheck, setUpdateCheck] = useState<UpdateCheckResult | null>(null);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [updateBusy, setUpdateBusy] = useState<
-    "idle" | "checking" | "staging" | "applying" | "rolling_back"
+    "idle" | "checking" | "staging" | "applying" | "rolling_back" | "upgrading_shell"
   >("idle");
+  const [statusQuickHint, setStatusQuickHint] = useState<string>("");
+  const statusHintTimerRef = useRef<number | null>(null);
   const [updateNotice, setUpdateNotice] = useState<{
     type: "info" | "success" | "error";
     text: string;
@@ -846,7 +848,18 @@ export function App() {
     appendLog("tts", "info", `[updater] 已保存更新与加速配置（镜像源 ${cfg.mirror_prefixes.length} 个）`);
   };
 
-  const handleCheckUpdates = async () => {
+  const flashStatusQuickHint = (text: string, ms = 2600) => {
+    setStatusQuickHint(text);
+    if (statusHintTimerRef.current !== null) {
+      window.clearTimeout(statusHintTimerRef.current);
+    }
+    statusHintTimerRef.current = window.setTimeout(() => {
+      setStatusQuickHint("");
+      statusHintTimerRef.current = null;
+    }, ms);
+  };
+
+  const handleCheckUpdates = async (opts?: { fromStatusBar?: boolean }) => {
     if (updateBusy !== "idle") return;
     setUpdateBusy("checking");
     setUpdateNotice(null);
@@ -863,21 +876,74 @@ export function App() {
       setUpdaterState(stateRes);
       if (res.diffs.length === 0 && !res.shell_update_available) {
         setUpdateNotice({ type: "success", text: "当前所有分层均已与远端清单一致，无需更新" });
+        if (opts?.fromStatusBar) {
+          flashStatusQuickHint(`已是最新 v${res.shell_current}`);
+          pushToast("success", `当前已是最新版本 v${res.shell_current}`);
+        }
       } else {
-        setUpdateNotice({
-          type: "info",
-          text: `发现 ${res.diffs.length} 个待更新文件${
-            res.shell_update_available && res.shell_latest
-              ? `，桌面壳亦有新版 v${res.shell_latest}`
-              : ""
-          }（跳过 ${res.unchanged_count} 个未改动文件）`,
-        });
+        const msg = res.shell_update_available && res.shell_latest
+          ? res.diffs.length > 0
+            ? `发现桌面端新版 v${res.shell_latest} 及 ${res.diffs.length} 个组件更新`
+            : `发现桌面端新版 v${res.shell_latest}，点击即可一键下载并覆盖重启`
+          : `发现 ${res.diffs.length} 个待更新文件（跳过 ${res.unchanged_count} 个未改动文件）`;
+        setUpdateNotice({ type: "info", text: msg });
+        if (opts?.fromStatusBar) {
+          pushToast("info", `${msg}（再次点击右下角前往升级）`);
+        }
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setUpdateNotice({ type: "error", text: `检查更新失败：${msg}` });
+      if (opts?.fromStatusBar) {
+        flashStatusQuickHint("检查失败");
+        pushToast("error", `检查更新失败：${msg}`);
+      }
       appendLog("tts", "error", `[updater] 检查更新失败: ${msg}`);
     } finally {
+      setUpdateBusy("idle");
+    }
+  };
+
+  const handleUpgradeShell = async () => {
+    if (updateBusy !== "idle" || !updateCheck?.shell_update_available) return;
+    const dlUrl =
+      updateCheck.shell_download_url ||
+      updateCheck.manifest?.shell?.download_url ||
+      "";
+    if (!dlUrl) {
+      setUpdateNotice({
+        type: "error",
+        text: "更新清单未包含主程序直链，请点击版本号前往 Release 手动下载",
+      });
+      return;
+    }
+    setUpdateBusy("upgrading_shell");
+    setUpdateNotice(null);
+    busyOpRef.current = true;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const msg = await invoke<string>("upgrade_shell_exe", {
+        config: toRustUpdateConfig(updateConfig),
+        downloadUrl: dlUrl,
+        expectedSha256:
+          updateCheck.shell_sha256 ||
+          updateCheck.manifest?.shell?.sha256 ||
+          null,
+        expectedSize:
+          updateCheck.shell_size ??
+          updateCheck.manifest?.shell?.size ??
+          null,
+        targetVersion: updateCheck.shell_latest || null,
+      });
+      setUpdateNotice({ type: "success", text: msg });
+      pushToast("success", msg);
+      appendLog("tts", "info", `[updater] ${msg}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setUpdateNotice({ type: "error", text: `桌面端一键升级失败：${msg}` });
+      pushToast("error", `桌面端升级失败：${msg}`);
+      appendLog("tts", "error", `[updater] 桌面端升级失败: ${msg}`);
+      busyOpRef.current = false;
       setUpdateBusy("idle");
     }
   };
@@ -1598,7 +1664,7 @@ export function App() {
     updateCheck && (updateCheck.diffs.length > 0 || updateCheck.shell_update_available)
   );
   const updateBadge: UpdateBadgeState =
-    updateBusy === "staging"
+    updateBusy === "staging" || updateBusy === "upgrading_shell"
       ? "downloading"
       : hasPendingUpdate
       ? "ready"
@@ -1621,12 +1687,18 @@ export function App() {
       : null;
 
   const updateStatusLabel =
-    updateBusy === "staging"
+    updateBusy === "upgrading_shell"
+      ? updatePct !== null
+        ? `升级下载中 ${updatePct}%`
+        : "正在升级主程序..."
+      : updateBusy === "staging"
       ? updatePct !== null
         ? `更新下载中 ${updatePct}%`
         : "更新下载中..."
       : hasPendingUpdate
       ? "更新就绪 · 点击应用"
+      : updateCheck?.shell_update_available && updateCheck.shell_latest
+      ? `v${updateCheck.shell_latest} 可更新`
       : hasAvailableUpdate
       ? "发现新版本"
       : "";
@@ -1862,6 +1934,7 @@ export function App() {
                   onCheckUpdates={() => void handleCheckUpdates()}
                   onStageUpdates={() => void handleStageUpdates()}
                   onApplyUpdate={() => void handleApplyUpdate()}
+                  onUpgradeShell={() => void handleUpgradeShell()}
                   onRollbackUpdate={() => void handleRollbackUpdate()}
                   onClearUpdateCache={() => void handleClearUpdateCache()}
                   sponsorAutoExpand={sponsorAutoExpand}
@@ -1882,9 +1955,12 @@ export function App() {
           }
           ttsPort={SIDECAR_PORT}
           comfyConnected={comfyConnected}
-          appVersion={updaterState?.shell_version || "0.1.0"}
+          appVersion={updaterState?.shell_version || "0.1.1"}
           updateBadge={updateBadge}
           updateStatusLabel={updateStatusLabel}
+          checkingUpdates={updateBusy === "checking"}
+          quickHint={statusQuickHint}
+          onQuickCheckUpdates={() => void handleCheckUpdates({ fromStatusBar: true })}
           onOpenUpdates={handleOpenUpdates}
         />
       </div>

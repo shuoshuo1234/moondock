@@ -21,6 +21,8 @@ export interface ManifestShellInfo {
   min_supported?: string | null;
   release_url?: string | null;
   download_url?: string | null;
+  sha256?: string | null;
+  size?: number | null;
 }
 
 export interface ManifestFileEntry {
@@ -65,6 +67,9 @@ export interface UpdateCheckResult {
   shell_latest: string | null;
   shell_update_available: boolean;
   shell_release_url: string | null;
+  shell_download_url?: string | null;
+  shell_sha256?: string | null;
+  shell_size?: number | null;
   sidecar_current: string | null;
   sidecar_latest: string | null;
   runtime_current: string | null;

@@ -139,6 +139,14 @@ async function main() {
     ? await buildLayerEntries(rootDir, path.join("backend", "runtime"), repo, tag, runtimeOnly)
     : [];
 
+  const shellExePath = args["shell-exe"] || "";
+  let shellSize = null;
+  let shellSha256 = null;
+  if (shellExePath && fs.existsSync(shellExePath)) {
+    shellSize = fs.statSync(shellExePath).size;
+    shellSha256 = await sha256File(shellExePath);
+  }
+
   const manifest = {
     schema_version: 1,
     generated_at: new Date().toISOString(),
@@ -152,6 +160,8 @@ async function main() {
       download_url: args["shell-asset"]
         ? `https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(args["shell-asset"])}`
         : `https://github.com/${repo}/releases/download/${tag}/MoonDock.exe`,
+      ...(shellSize !== null ? { size: shellSize } : {}),
+      ...(shellSha256 ? { sha256: shellSha256 } : {}),
     },
     layers: {
       ...(sidecarFiles.length > 0

@@ -1280,12 +1280,16 @@ fn get_close_to_tray() -> bool {
     CLOSE_TO_TRAY.load(Ordering::SeqCst)
 }
 
-#[tauri::command]
-fn quit_app(app: AppHandle) {
+pub(crate) fn request_clean_exit(app: &AppHandle) {
     QUITTING.store(true, Ordering::SeqCst);
     stop_managed_sidecar();
     stop_managed_backend();
     app.exit(0);
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    request_clean_exit(&app);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1408,6 +1412,7 @@ pub fn run() {
             updater::apply_staged_update,
             updater::rollback_last_update,
             updater::clear_update_cache,
+            updater::upgrade_shell_exe,
             data_hub::load_local_gallery,
             data_hub::load_local_voices,
             data_hub::load_local_scene_audios,

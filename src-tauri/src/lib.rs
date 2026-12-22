@@ -1281,10 +1281,17 @@ fn get_close_to_tray() -> bool {
     CLOSE_TO_TRAY.load(Ordering::SeqCst)
 }
 
+fn cleanup_tray_icon(app: &AppHandle) {
+    if let Some(tray) = app.remove_tray_by_id("moondock-tray") {
+        let _ = tray.set_visible(false);
+    }
+}
+
 pub(crate) fn request_clean_exit(app: &AppHandle) {
     QUITTING.store(true, Ordering::SeqCst);
     stop_managed_sidecar();
     stop_managed_backend();
+    cleanup_tray_icon(app);
     app.exit(0);
 }
 
@@ -1296,6 +1303,9 @@ fn quit_app(app: AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let show_item = MenuItem::with_id(app, "tray_show", "显示 MoonDock", true, None::<&str>)?;
@@ -1318,10 +1328,7 @@ pub fn run() {
                     "tray_show" => show_main_window(app),
                     "tray_hide" => hide_main_window(app),
                     "tray_quit" => {
-                        QUITTING.store(true, Ordering::SeqCst);
-                        stop_managed_sidecar();
-                        stop_managed_backend();
-                        app.exit(0);
+                        request_clean_exit(app);
                     }
                     _ => {}
                 })
@@ -1351,6 +1358,7 @@ pub fn run() {
                 } else {
                     stop_managed_sidecar();
                     stop_managed_backend();
+                    cleanup_tray_icon(window.app_handle());
                 }
             }
         })

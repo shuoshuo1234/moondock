@@ -389,6 +389,23 @@ fn scan_comfy_models_sync(
     let models_root = resolve_models_root(&root_path);
     let models_dir_exists = models_root.is_dir();
 
+    // 自动兼容旧版：若 SnapRef Moss 适配器曾被下到 models/snapref/，无感迁移到插件实际扫描的 models/snapref_moss/
+    if models_dir_exists {
+        let old_dir = models_root.join("snapref");
+        let new_dir = models_root.join("snapref_moss");
+        for fname in ["snapref_moss_v1_pre1.safetensors", "isnetis.onnx"] {
+            let old_file = old_dir.join(fname);
+            let new_file = new_dir.join(fname);
+            if old_file.is_file() && !new_file.is_file() {
+                if fs::create_dir_all(&new_dir).is_ok() {
+                    if fs::rename(&old_file, &new_file).is_err() {
+                        let _ = fs::copy(&old_file, &new_file);
+                    }
+                }
+            }
+        }
+    }
+
     let mut bucket_files: HashMap<String, Vec<String>> = HashMap::new();
     if models_dir_exists {
         for &b in ALLOWED_BUCKETS {

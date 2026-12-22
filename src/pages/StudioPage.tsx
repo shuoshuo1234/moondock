@@ -11,6 +11,7 @@ import {
   Download,
   Loader2,
   Search,
+  Play,
 } from "lucide-react";
 import { cn } from "../lib/utils";
 import {
@@ -69,6 +70,9 @@ interface StudioPageProps {
   comfyUrl: string;
   sidecarUrl: string;
   sidecarOnline?: boolean;
+  comfyConnected?: boolean;
+  consoleStarting?: boolean;
+  onStartConsole?: () => void;
   folders: string[];
   transfer: StudioDraftTransfer | null;
   onSaveToGallery: (payload: {
@@ -86,6 +90,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   comfyUrl,
   sidecarUrl,
   sidecarOnline = false,
+  comfyConnected = false,
+  consoleStarting = false,
+  onStartConsole,
   folders,
   transfer,
   onSaveToGallery,
@@ -397,6 +404,21 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   };
 
   const handleGenerate = async () => {
+    if (busy) return;
+    if (!sidecarOnline) {
+      notify(
+        "error",
+        "请先开启控制台底座（点击上方「启动控制台」或去总览页点「启动服务」），才能连接 ComfyUI 生图"
+      );
+      return;
+    }
+    if (!comfyConnected) {
+      notify(
+        "error",
+        "尚未检测到本地 ComfyUI（默认 :8188），请先打开 ComfyUI 后再试"
+      );
+      return;
+    }
     const rawPrompt = prompt.trim();
     if (!rawPrompt) {
       notify("error", "请先输入生图提示词");
@@ -454,8 +476,17 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         }),
       });
       if (!res.ok) {
-        const errText = await res.text().catch(() => `HTTP ${res.status}`);
-        throw new Error(errText);
+        const rawErr = await res.text().catch(() => `HTTP ${res.status}`);
+        let parsedDetail = rawErr;
+        try {
+          const j = JSON.parse(rawErr);
+          if (typeof j?.detail === "string" && j.detail.trim()) {
+            parsedDetail = j.detail.trim();
+          }
+        } catch {
+          // keep rawErr
+        }
+        throw new Error(parsedDetail);
       }
       const data = await res.json();
       if (!data?.image_b64) {
@@ -482,10 +513,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       notify("success", `生成完成（${activeWorkflow.label} · Seed ${seed} · ${w}×${h}）`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      notify(
-        "error",
-        `生图请求未完成：${msg}（请先确认本地侧车 :7881 与 ComfyUI 已启动）`
-      );
+      const friendly =
+        msg === "Failed to fetch"
+          ? "无法连接到本地控制台底座，请先确认已在「总览」启动服务，且 ComfyUI 正在运行"
+          : msg;
+      notify("error", `生图未完成：${friendly}`);
     } finally {
       setBusy(false);
     }
@@ -603,6 +635,29 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           </button>
         </div>
       </div>
+
+      {!sidecarOnline && (
+        <div className="px-3.5 py-2.5 rounded-lg border border-amber-500/25 bg-amber-500/10 text-amber-200 text-[12px] flex flex-wrap items-center justify-between gap-2">
+          <span>
+            控制台底座未启动：必须先启动控制台底座，才能连接 ComfyUI 进行生图。
+          </span>
+          {onStartConsole && (
+            <button
+              type="button"
+              disabled={consoleStarting}
+              onClick={onStartConsole}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-zinc-50 text-zinc-950 hover:bg-zinc-200 disabled:opacity-60 text-[11.5px] font-medium transition-colors shrink-0"
+            >
+              {consoleStarting ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Play className="w-3 h-3 fill-current" />
+              )}
+              {consoleStarting ? "启动中..." : "启动控制台"}
+            </button>
+          )}
+        </div>
+      )}
 
       {statusNotice && (
         <div

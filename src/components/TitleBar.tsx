@@ -1,13 +1,11 @@
 import React from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Minus, Square, X, Wifi, Sun, Moon, Monitor, HelpCircle } from "lucide-react";
+import { Minus, Square, X, Sun, Moon, Monitor, HelpCircle } from "lucide-react";
 import { MoonDockMark, type MarkStatus } from "./MoonDockMark";
 import type { ThemeMode } from "../lib/themeStore";
 
 interface TitleBarProps {
   markStatus: MarkStatus;
-  lanReady: boolean;
-  lanPort: number;
   themeMode: ThemeMode;
   onCycleTheme: () => void;
   onOpenGuide?: () => void;
@@ -27,8 +25,6 @@ async function runWindowAction(action: "minimize" | "maximize" | "close") {
 
 export const TitleBar: React.FC<TitleBarProps> = ({
   markStatus,
-  lanReady,
-  lanPort,
   themeMode,
   onCycleTheme,
   onOpenGuide,
@@ -74,16 +70,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       </div>
 
       <div className="flex items-center gap-2">
-        <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.06] text-[11px] font-mono text-zinc-300">
-          <span
-            className={`w-1.5 h-1.5 rounded-full ${
-              lanReady ? "bg-emerald-400" : "bg-zinc-600"
-            }`}
-          />
-          <Wifi className="w-3 h-3 text-zinc-400" />
-          <span>{lanReady ? `LAN :${lanPort}` : "LAN 待机"}</span>
-        </div>
-
         {onOpenGuide && (
           <button
             type="button"
@@ -110,28 +96,28 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           )}
         </button>
 
-        <div className="flex items-center ml-0.5">
+        <div className="flex items-center gap-0.5 ml-1">
           <button
             type="button"
             onClick={() => void runWindowAction("minimize")}
+            className="w-7 h-7 flex items-center justify-center rounded text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors"
             title="最小化"
-            className="w-8 h-7 flex items-center justify-center rounded text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors"
           >
             <Minus className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={() => void runWindowAction("maximize")}
+            className="w-7 h-7 flex items-center justify-center rounded text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors"
             title="最大化"
-            className="w-8 h-7 flex items-center justify-center rounded text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors"
           >
             <Square className="w-3 h-3" />
           </button>
           <button
             type="button"
             onClick={() => void runWindowAction("close")}
-            title={closeToTray ? "关闭（最小化到托盘）" : "关闭并退出 MoonDock"}
-            className="w-8 h-7 flex items-center justify-center rounded text-zinc-400 hover:text-white hover:bg-rose-500/80 transition-colors"
+            className="w-7 h-7 flex items-center justify-center rounded text-zinc-400 hover:text-white hover:bg-rose-500/80 transition-colors"
+            title={closeToTray ? "隐藏到右下角托盘（右键托盘可彻底退出）" : "关闭退出"}
           >
             <X className="w-3.5 h-3.5" />
           </button>

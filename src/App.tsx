@@ -1526,6 +1526,15 @@ export function App() {
     }
   }, [handleImportFilePaths, appendLog]);
 
+  const handleImportFilePathsRef = useRef(handleImportFilePaths);
+  const appendLogRef = useRef(appendLog);
+  useEffect(() => {
+    handleImportFilePathsRef.current = handleImportFilePaths;
+  }, [handleImportFilePaths]);
+  useEffect(() => {
+    appendLogRef.current = appendLog;
+  }, [appendLog]);
+
   useEffect(() => {
     const clearDockedTimer = () => {
       if (dockedTimerRef.current !== null) {
@@ -1534,13 +1543,21 @@ export function App() {
       }
     };
 
+    const resetDropOverlay = () => {
+      clearDockedTimer();
+      dragDepthRef.current = 0;
+      setDropPhase("none");
+      setDropFileSummary("");
+    };
+
     const triggerDocked = (summary: string, paths?: string[]) => {
       clearDockedTimer();
+      dragDepthRef.current = 0;
       setDropFileSummary(summary);
       setDropPhase("docked");
-      appendLog("unpack", "info", `已接收拖入文件：${summary}`);
+      appendLogRef.current("unpack", "info", `已接收拖入文件：${summary}`);
       if (paths && paths.length > 0) {
-        void handleImportFilePaths(paths);
+        void handleImportFilePathsRef.current(paths);
       }
       dockedTimerRef.current = window.setTimeout(() => {
         setDropPhase("none");
@@ -1573,8 +1590,7 @@ export function App() {
             const summary = summarizeFileNames(payload.paths);
             triggerDocked(summary || "已接收拖入文件", payload.paths);
           } else if (payload.type === "leave") {
-            setDropPhase("none");
-            setDropFileSummary("");
+            resetDropOverlay();
           }
         });
         if (disposed) {
@@ -1605,8 +1621,7 @@ export function App() {
       e.preventDefault();
       dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
       if (dragDepthRef.current === 0) {
-        setDropPhase("none");
-        setDropFileSummary("");
+        resetDropOverlay();
       }
     };
     const onDrop = (e: DragEvent) => {
@@ -1615,11 +1630,17 @@ export function App() {
       const files = Array.from(e.dataTransfer?.files ?? []).map((f) => f.name);
       triggerDocked(summarizeFileNames(files) || "已接收拖入文件");
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        resetDropOverlay();
+      }
+    };
 
     window.addEventListener("dragenter", onDragEnter);
     window.addEventListener("dragover", onDragOver);
     window.addEventListener("dragleave", onDragLeave);
     window.addEventListener("drop", onDrop);
+    window.addEventListener("keydown", onKeyDown);
 
     return () => {
       disposed = true;
@@ -1629,8 +1650,9 @@ export function App() {
       window.removeEventListener("dragover", onDragOver);
       window.removeEventListener("dragleave", onDragLeave);
       window.removeEventListener("drop", onDrop);
+      window.removeEventListener("keydown", onKeyDown);
     };
-  }, [appendLog, handleImportFilePaths]);
+  }, []);
 
   const handleStopTts = async () => {
     if (busyOpRef.current || ttsState === "starting") return;
@@ -2005,8 +2027,6 @@ export function App() {
       >
         <TitleBar
           markStatus={titleMarkStatus}
-          lanReady={serviceStatus.sidecar_running}
-          lanPort={SIDECAR_PORT}
           themeMode={themeMode}
           onCycleTheme={handleCycleTheme}
           onOpenGuide={() => setGuideOpen(true)}
@@ -2119,6 +2139,9 @@ export function App() {
                   comfyUrl={comfyUrl}
                   sidecarUrl={sidecarUrl}
                   sidecarOnline={serviceStatus.sidecar_running}
+                  comfyConnected={comfyConnected}
+                  consoleStarting={ttsState === "starting"}
+                  onStartConsole={() => void handleToggleTts()}
                   folders={
                     galleryFolders.length > 0
                       ? galleryFolders.map((f) => f.name)
@@ -2202,7 +2225,7 @@ export function App() {
               )}
               {activeTab === "support" && (
                 <SupportPage
-                  appVersion={updaterState?.shell_version || "0.1.4"}
+                  appVersion={updaterState?.shell_version || "0.1.5"}
                   backendRunning={serviceStatus.backend_running}
                   sidecarRunning={serviceStatus.sidecar_running}
                   comfyConnected={comfyConnected}
@@ -2251,17 +2274,24 @@ export function App() {
 
         <StatusBar
           ttsState={ttsState}
-          partialRunning={
-            ttsState === "stopped" &&
-            (serviceStatus.backend_running || serviceStatus.sidecar_running)
+          sidecarRunning={serviceStatus.sidecar_running}
+          backendRunning={serviceStatus.backend_running}
+          engineReady={
+            detectedRoot
+              ? detectedRoot.has_backend && detectedRoot.has_sidecar
+              : true
           }
+          voiceModelsCount={voiceScan?.models.length ?? 0}
+          serviceError={serviceError}
           ttsPort={SIDECAR_PORT}
           comfyConnected={comfyConnected}
-          appVersion={updaterState?.shell_version || "0.1.4"}
+          comfyLauncherConfigured={Boolean(comfyLauncherPath.trim())}
+          appVersion={updaterState?.shell_version || "0.1.5"}
           updateBadge={updateBadge}
           updateStatusLabel={updateStatusLabel}
           checkingUpdates={updateBusy === "checking"}
           quickHint={statusQuickHint}
+          onNavigate={setActiveTab}
           onQuickCheckUpdates={() => void handleCheckUpdates({ fromStatusBar: true })}
           onOpenUpdates={handleOpenUpdates}
           onOpenUpdateSettings={handleOpenUpdateSettings}

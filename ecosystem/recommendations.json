@@ -52,8 +52,7 @@
       "label": "ComfyUI 插件",
       "kind": "comfyui",
       "subCategories": [
-        { "id": "core", "label": "生图必备" },
-        { "id": "tools", "label": "效率管理" }
+        { "id": "core", "label": "生图必备" }
       ],
       "items": [
         {
@@ -68,24 +67,11 @@
           "tags": ["MOSS必备", "免依赖封装"],
           "installType": "zip",
           "folderName": "ComfyUI-SnapRef-Moss",
+          "altFolderNames": ["SnapRef-Moss-PRE1", "SnapRef-Moss"],
+          "requiredNode": "SnapRefMoss",
           "zipUrl": "https://raw.githubusercontent.com/shuoshuo1234/moondock/main/ecosystem/comfyui-nodes/ComfyUI-SnapRef-Moss.zip",
           "version": "0.1.0",
           "ensureModelsSubdir": "snapref_moss"
-        },
-        {
-          "id": "comfyui-manager",
-          "name": "ComfyUI-Manager 插件管理器",
-          "author": "ltdrdata",
-          "avatar": "",
-          "subCategory": "tools",
-          "url": "https://github.com/ltdrdata/ComfyUI-Manager",
-          "summary": "ComfyUI 社区最常用的节点管理器，支持补全缺失节点与一键管理扩展；直连作者 GitHub 安装并支持检测更新。",
-          "pinned": false,
-          "tags": ["GitHub直连", "可检测更新"],
-          "installType": "github",
-          "folderName": "ComfyUI-Manager",
-          "githubRepo": "ltdrdata/ComfyUI-Manager",
-          "branch": "main"
         }
       ]
     }

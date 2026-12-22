@@ -5,10 +5,11 @@ import {
   Download,
   Square,
   Copy,
-  FolderOpen,
   ArrowRight,
   ShieldCheck,
   Loader2,
+  Play,
+  Rocket,
 } from "lucide-react";
 import type { NavTab } from "./Sidebar";
 import type { ToastTone } from "./ToastViewport";
@@ -26,7 +27,6 @@ import {
   cancelImageModelDownload,
   isImageModelDownloadActive,
   loadModelPathOverrides,
-  pickComfyuiDir,
   scanComfyModels,
   startImageModelDownload,
   type ImageModelCatalogItem,
@@ -43,6 +43,10 @@ interface GuideModalProps {
   comfyConnected: boolean;
   comfyRootDir: string;
   onComfyRootDirChange: (dir: string) => void;
+  comfyLauncherPath?: string;
+  launchingComfy?: boolean;
+  onPickComfyLauncher?: () => void;
+  onLaunchComfy?: () => void;
   firewallAllowed: boolean;
   lanUrl: string;
   mirrorPrefix?: string;
@@ -68,7 +72,11 @@ export const GuideModal: React.FC<GuideModalProps> = ({
   voiceModelsCount,
   comfyConnected,
   comfyRootDir,
-  onComfyRootDirChange,
+  onComfyRootDirChange: _onComfyRootDirChange,
+  comfyLauncherPath = "",
+  launchingComfy = false,
+  onPickComfyLauncher,
+  onLaunchComfy,
   firewallAllowed,
   lanUrl,
   mirrorPrefix = "https://gh-proxy.com/",
@@ -127,18 +135,6 @@ export const GuideModal: React.FC<GuideModalProps> = ({
       onToast("success", `已复制${label}`);
     } catch {
       onToast("error", "复制失败");
-    }
-  };
-
-  const handlePickComfy = async () => {
-    try {
-      const picked = await pickComfyuiDir();
-      if (picked) {
-        onComfyRootDirChange(picked);
-        onToast("success", `已绑定 ComfyUI 目录`);
-      }
-    } catch (err) {
-      onToast("error", err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -351,18 +347,38 @@ export const GuideModal: React.FC<GuideModalProps> = ({
             </div>
 
             <div className="text-[12px] text-zinc-400 leading-relaxed">
-              · <strong className="text-zinc-200">难点提示</strong>：模型容易放错文件夹。先绑定你的 ComfyUI 根目录，再直接点下方下载即可自动落到正确子目录；如果本机已有模型，去「引擎与扩展 → 图像引擎」点「指定」即可复用。
+              · <strong className="text-zinc-200">使用提示</strong>：
+              {comfyConnected
+                ? "ComfyUI 已连接并自动识别本机目录；如缺少 Moss 模型或角色参考插件，可直接前往补齐。"
+                : "连接本地 ComfyUI 后会自动识别目录与节点；你也可以绑定常用的 ComfyUI 启动器快捷方式（支持直接拖入窗口），由月坞代为一键启动。"}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void handlePickComfy()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.11] text-[12px] text-zinc-200"
-              >
-                <FolderOpen className="w-3.5 h-3.5" />
-                {comfyRootDir ? "更换 ComfyUI 目录" : "绑定 ComfyUI 目录"}
-              </button>
+              {!comfyConnected && comfyLauncherPath && onLaunchComfy && (
+                <button
+                  type="button"
+                  disabled={launchingComfy}
+                  onClick={onLaunchComfy}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-zinc-50 text-zinc-950 hover:bg-zinc-200 disabled:opacity-60 text-[12px] font-medium"
+                >
+                  {launchingComfy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                  )}
+                  启动 ComfyUI
+                </button>
+              )}
+              {!comfyConnected && !comfyLauncherPath && onPickComfyLauncher && (
+                <button
+                  type="button"
+                  onClick={onPickComfyLauncher}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.11] text-[12px] text-zinc-200"
+                >
+                  <Rocket className="w-3.5 h-3.5" />
+                  绑定常用启动器快捷方式
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => goTab("engines")}

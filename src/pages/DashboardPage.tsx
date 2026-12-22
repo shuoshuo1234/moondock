@@ -56,6 +56,9 @@ interface DashboardPageProps {
   packCount: number;
   voiceCount?: number;
   comfyConnected: boolean;
+  comfyLauncherPath?: string;
+  launchingComfy?: boolean;
+  onLaunchComfy?: () => void;
   engineReady?: boolean;
   markSettling?: boolean;
   envBootstrapProgress?: EnvBootstrapProgress | null;
@@ -86,6 +89,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   packCount,
   voiceCount = 0,
   comfyConnected,
+  comfyLauncherPath = "",
+  launchingComfy = false,
+  onLaunchComfy,
   engineReady = true,
   markSettling = false,
   envBootstrapProgress = null,
@@ -686,7 +692,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               拖文件进来就能装
             </div>
             <div className="text-[11px] text-zinc-500 mt-0.5">
-              素材包、压缩包往窗口里一扔就行
+              素材包、压缩包、模型或 ComfyUI 启动器快捷方式往窗口一扔就行
             </div>
           </div>
         </div>
@@ -706,14 +712,32 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate("packs")}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-white/[0.05] hover:bg-white/[0.09] text-[12px] text-zinc-300 transition-colors"
-          >
-            管理
-            <ArrowUpRight className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {!comfyConnected && comfyLauncherPath && onLaunchComfy && (
+              <button
+                type="button"
+                disabled={launchingComfy}
+                onClick={onLaunchComfy}
+                title="一键拉起已绑定的 ComfyUI 启动器"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-zinc-50 text-zinc-950 hover:bg-zinc-200 disabled:opacity-60 text-[12px] font-medium transition-colors"
+              >
+                {launchingComfy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Play className="w-3 h-3 fill-current" />
+                )}
+                启动画图
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate("packs")}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-white/[0.05] hover:bg-white/[0.09] text-[12px] text-zinc-300 transition-colors"
+            >
+              管理
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       </div>
 

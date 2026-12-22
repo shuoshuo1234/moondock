@@ -8,11 +8,13 @@ import {
   Search,
   X,
   Download,
-  FolderOpen,
   ArrowUpCircle,
   Loader2,
   CheckCircle2,
-  Package,
+  Play,
+  Rocket,
+  WifiOff,
+  RotateCw,
 } from "lucide-react";
 import { cn } from "../lib/utils";
 import { InfoHint } from "../components/InfoHint";
@@ -22,6 +24,7 @@ import { pickComfyuiDir } from "../lib/imageModelsCatalog";
 import {
   DEFAULT_RECOMMENDATIONS_URL,
   checkComfyPluginUpdates,
+  detectRunningComfyRoot,
   formatMirrorUrl,
   installComfyPlugin,
   loadCachedRecommendations,
@@ -35,8 +38,14 @@ import {
 
 interface RecommendationsPageProps {
   updateConfig: UpdateConfig;
+  comfyConnected: boolean;
+  comfyUrl: string;
   comfyRootDir: string;
   onComfyRootDirChange: (dir: string) => void;
+  comfyLauncherPath?: string;
+  launchingComfy?: boolean;
+  onPickComfyLauncher?: () => void;
+  onLaunchComfy?: () => void;
   onToast?: (tone: ToastTone, text: string) => void;
   onAppendLog?: (
     source: "tts" | "comfy" | "unpack",
@@ -56,8 +65,14 @@ async function openExternalLink(url: string) {
 
 export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
   updateConfig,
+  comfyConnected,
+  comfyUrl,
   comfyRootDir,
   onComfyRootDirChange,
+  comfyLauncherPath = "",
+  launchingComfy = false,
+  onPickComfyLauncher,
+  onLaunchComfy,
   onToast,
   onAppendLog,
 }) => {
@@ -73,11 +88,13 @@ export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
   const [syncing, setSyncing] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // ComfyUI 插件本地状态 / 更新状态 / 安装中状态
+  // ComfyUI 插件双重检测（磁盘 custom_nodes + 实时节点）与安装/更新状态
   const [pluginStatusMap, setPluginStatusMap] = useState<
     Record<string, ComfyPluginLocalStatus>
   >({});
-  const [customNodesDir, setCustomNodesDir] = useState<string>("");
+  const [probingComfyRoot, setProbingComfyRoot] = useState(false);
+  const [detectReason, setDetectReason] = useState<string>("");
+  const [scanningPlugins, setScanningPlugins] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateMap, setUpdateMap] = useState<
     Record<string, ComfyPluginUpdateStatus>
@@ -104,35 +121,82 @@ export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
   }, [catalog]);
 
   const refreshComfyPluginScan = useCallback(
-    async (rootDir: string) => {
-      if (!rootDir.trim() || comfyPluginItems.length === 0) {
+    async (rootDir: string, connected: boolean) => {
+      if (!connected || comfyPluginItems.length === 0) {
         setPluginStatusMap({});
-        setCustomNodesDir("");
         return;
       }
+      setScanningPlugins(true);
       try {
-        const folderNames = comfyPluginItems.map(
-          (it) => it.folderName || it.id
-        );
-        const res = await scanComfyPlugins(rootDir, folderNames);
+        const res = await scanComfyPlugins({
+          comfyRoot: rootDir,
+          comfyUrl,
+          items: comfyPluginItems,
+        });
         const next: Record<string, ComfyPluginLocalStatus> = {};
         for (const st of res.statuses) {
-          next[st.folder_name] = st;
+          next[st.id] = st;
         }
         setPluginStatusMap(next);
-        setCustomNodesDir(res.custom_nodes_dir || "");
       } catch {
         // ignore scan error
+      } finally {
+        setScanningPlugins(false);
       }
     },
-    [comfyPluginItems]
+    [comfyPluginItems, comfyUrl]
   );
 
+  // 已连接 ComfyUI 时：自动反查本机目录（如尚未识别），并自动扫描插件状态
   useEffect(() => {
-    if (isComfyGroup && comfyRootDir.trim()) {
-      void refreshComfyPluginScan(comfyRootDir);
+    if (!isComfyGroup) return;
+    if (!comfyConnected) {
+      setPluginStatusMap({});
+      setDetectReason("");
+      return;
     }
-  }, [isComfyGroup, comfyRootDir, refreshComfyPluginScan]);
+
+    let cancelled = false;
+    void (async () => {
+      let targetRoot = comfyRootDir.trim();
+      if (!targetRoot) {
+        setProbingComfyRoot(true);
+        try {
+          const detected = await detectRunningComfyRoot(comfyUrl);
+          if (cancelled) return;
+          setDetectReason(detected.reason || "");
+          if (detected.found && detected.comfy_root) {
+            targetRoot = detected.comfy_root;
+            onComfyRootDirChange(detected.comfy_root);
+            onAppendLog?.(
+              "comfy",
+              "info",
+              `[ComfyUI] 已自动识别运行目录：${detected.comfy_root}`
+            );
+          }
+        } catch {
+          if (!cancelled) setDetectReason("probe_failed");
+        } finally {
+          if (!cancelled) setProbingComfyRoot(false);
+        }
+      }
+      if (!cancelled) {
+        await refreshComfyPluginScan(targetRoot, true);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isComfyGroup,
+    comfyConnected,
+    comfyUrl,
+    comfyRootDir,
+    onComfyRootDirChange,
+    onAppendLog,
+    refreshComfyPluginScan,
+  ]);
 
   const handleSync = async (silent = false) => {
     if (syncing) return;
@@ -169,13 +233,15 @@ export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handlePickComfyDir = async (): Promise<string | null> => {
+  const handleManualPickComfyDir = async (): Promise<string | null> => {
     try {
       const picked = await pickComfyuiDir();
       if (picked) {
         onComfyRootDirChange(picked);
-        onToast?.("success", `已绑定 ComfyUI 目录：${picked}`);
-        void refreshComfyPluginScan(picked);
+        onToast?.("success", `已指定 ComfyUI 目录：${picked}`);
+        if (comfyConnected) {
+          void refreshComfyPluginScan(picked, true);
+        }
         return picked;
       }
     } catch (err) {
@@ -186,12 +252,17 @@ export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
   };
 
   const handleCheckComfyUpdates = async () => {
-    if (checkingUpdates) return;
+    if (checkingUpdates || !comfyConnected) return;
     let targetDir = comfyRootDir.trim();
     if (!targetDir) {
-      const picked = await handlePickComfyDir();
-      if (!picked) return;
-      targetDir = picked;
+      const detected = await detectRunningComfyRoot(comfyUrl).catch(() => null);
+      if (detected?.found && detected.comfy_root) {
+        targetDir = detected.comfy_root;
+        onComfyRootDirChange(detected.comfy_root);
+      } else {
+        onToast?.("info", "未能自动定位 ComfyUI 目录，请点击下方小字手动指定路径");
+        return;
+      }
     }
     setCheckingUpdates(true);
     try {
@@ -207,11 +278,11 @@ export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
         if (st.has_update) updateCount += 1;
       }
       setUpdateMap(nextMap);
-      await refreshComfyPluginScan(targetDir);
+      await refreshComfyPluginScan(targetDir, true);
       if (updateCount > 0) {
         onToast?.("info", `检测到 ${updateCount} 个 ComfyUI 插件有新版本可升级`);
       } else {
-        onToast?.("success", "已安装插件检查完成，暂无待更新项");
+        onToast?.("success", "已安装插件检查完成，均为最新版本");
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -221,23 +292,29 @@ export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
     }
   };
 
-  const handleInstallComfyPlugin = async (item: RecommendationItem) => {
-    if (installingId) return;
+  const handleInstallComfyPlugin = async (
+    item: RecommendationItem,
+    isReinstall = false
+  ) => {
+    if (installingId || !comfyConnected) return;
     let targetDir = comfyRootDir.trim();
     if (!targetDir) {
-      const picked = await handlePickComfyDir();
-      if (!picked) {
-        onToast?.("info", "请先选择你的 ComfyUI 根目录后再安装插件");
-        return;
+      const detected = await detectRunningComfyRoot(comfyUrl).catch(() => null);
+      if (detected?.found && detected.comfy_root) {
+        targetDir = detected.comfy_root;
+        onComfyRootDirChange(detected.comfy_root);
+      } else {
+        const picked = await handleManualPickComfyDir();
+        if (!picked) return;
+        targetDir = picked;
       }
-      targetDir = picked;
     }
 
     setInstallingId(item.id);
     onAppendLog?.(
       "comfy",
       "info",
-      `[ComfyUI插件] 开始安装/更新「${item.name}」至 ${targetDir}`
+      `[ComfyUI插件] 开始${isReinstall ? "修复重装" : "安装"}「${item.name}」至 ${targetDir}`
     );
     try {
       const res = await installComfyPlugin({
@@ -249,7 +326,7 @@ export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
       });
       onToast?.("success", res.message);
       onAppendLog?.("comfy", "info", `[ComfyUI插件] ${res.message}`);
-      await refreshComfyPluginScan(targetDir);
+      await refreshComfyPluginScan(targetDir, true);
       setUpdateMap((prev) => {
         const next = { ...prev };
         delete next[item.id];
@@ -257,7 +334,7 @@ export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      onToast?.("error", `安装「${item.name}」失败：${msg}`);
+      onToast?.("error", `${isReinstall ? "修复重装" : "安装"}「${item.name}」失败：${msg}`);
       onAppendLog?.("comfy", "error", `[ComfyUI插件] 安装失败: ${msg}`);
     } finally {
       setInstallingId(null);
@@ -322,11 +399,10 @@ export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
           <h1 className="text-[18px] font-semibold tracking-tight text-zinc-50">
             推荐
           </h1>
-          <InfoHint text="分为「酒馆插件」（复制地址到酒馆手动安装）与「ComfyUI 插件」（一键装入 custom_nodes 目录并支持检测更新）；清单从 GitHub ecosystem/recommendations.json 实时同步。" />
+          <InfoHint text="分为「酒馆插件」（复制地址到酒馆手动安装）与「ComfyUI 插件」（连接 ComfyUI 后自动识别目录与安装状态，一键装入 custom_nodes）。" />
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* 一级两大类切换：酒馆插件 / ComfyUI 插件 */}
           {catalog.groups.length > 1 && (
             <div className="inline-flex items-center p-1 rounded-lg bg-[#141417] border border-white/[0.07]">
               {catalog.groups.map((g) => (
@@ -361,17 +437,22 @@ export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
               复制国内加速地址
             </label>
           ) : (
-            <button
-              type="button"
-              disabled={checkingUpdates}
-              onClick={() => void handleCheckComfyUpdates()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] text-[12px] text-zinc-200 transition-colors disabled:opacity-60"
-            >
-              <ArrowUpCircle
-                className={cn("w-3.5 h-3.5", checkingUpdates && "animate-spin")}
-              />
-              {checkingUpdates ? "检查中..." : "检查插件更新"}
-            </button>
+            comfyConnected && (
+              <button
+                type="button"
+                disabled={checkingUpdates}
+                onClick={() => void handleCheckComfyUpdates()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] text-[12px] text-zinc-200 transition-colors disabled:opacity-60"
+              >
+                <ArrowUpCircle
+                  className={cn(
+                    "w-3.5 h-3.5",
+                    checkingUpdates && "animate-spin"
+                  )}
+                />
+                {checkingUpdates ? "检查中..." : "检查插件更新"}
+              </button>
+            )
           )}
 
           <button
@@ -387,32 +468,71 @@ export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
         </div>
       </div>
 
-      {/* ComfyUI 目录状态提示条（仅在 ComfyUI 插件大类下展示） */}
-      {isComfyGroup && (
-        <div className="rounded-xl bg-[#141417] border border-white/[0.08] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2 min-w-0 flex-1">
-            <Package className="w-4 h-4 text-zinc-400 shrink-0" />
+      {/* ComfyUI 插件页状态提示：未连接时提示启动；已连接且无法自动反查目录时才显示小字手动指定入口 */}
+      {isComfyGroup && !comfyConnected && (
+        <div className="rounded-xl bg-[#141417] border border-white/[0.08] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <WifiOff className="w-4 h-4 text-zinc-500 shrink-0" />
             <div className="min-w-0">
-              <div className="text-[12px] text-zinc-200 truncate">
-                {comfyRootDir.trim()
-                  ? `目标目录：${customNodesDir || `${comfyRootDir}\\custom_nodes`}`
-                  : "尚未指定本机 ComfyUI 目录，请先选择后一键安装插件"}
+              <div className="text-[12.5px] font-medium text-zinc-200">
+                ComfyUI 未连接
               </div>
               <div className="text-[11px] text-zinc-500">
-                GitHub 插件直连原作者仓库安装并支持检测更新；安装或升级后请重启 ComfyUI 生效。
+                启动并连接 ComfyUI 后，将自动识别目录并检测插件安装状态，随后可直接一键安装。
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => void handlePickComfyDir()}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] text-[11.5px] text-zinc-200 transition-colors shrink-0"
-          >
-            <FolderOpen className="w-3.5 h-3.5" />
-            {comfyRootDir.trim() ? "更换目录" : "选择 ComfyUI 目录"}
-          </button>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {comfyLauncherPath && onLaunchComfy ? (
+              <button
+                type="button"
+                disabled={launchingComfy}
+                onClick={onLaunchComfy}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-zinc-100 text-zinc-950 hover:bg-white disabled:opacity-60 text-[12px] font-medium transition-colors"
+              >
+                {launchingComfy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                )}
+                一键启动 ComfyUI
+              </button>
+            ) : (
+              onPickComfyLauncher && (
+                <button
+                  type="button"
+                  onClick={onPickComfyLauncher}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] text-[11.5px] text-zinc-200 transition-colors"
+                >
+                  <Rocket className="w-3.5 h-3.5" />
+                  绑定常用启动器
+                </button>
+              )
+            )}
+          </div>
         </div>
       )}
+
+      {isComfyGroup &&
+        comfyConnected &&
+        !probingComfyRoot &&
+        !comfyRootDir.trim() && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11.5px] text-zinc-400">
+            <span>
+              {detectReason === "remote_host"
+                ? "当前连接的是远程 ComfyUI，无法自动读取本地文件夹。"
+                : "已连接 ComfyUI，但未能自动定位到本机安装路径。"}
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleManualPickComfyDir()}
+              className="text-[11.5px] text-zinc-300 hover:text-zinc-50 underline underline-offset-4 transition-colors cursor-pointer"
+            >
+              手动指定路径
+            </button>
+          </div>
+        )}
 
       {/* 子分类筛选 + 搜索 */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.06]">
@@ -480,11 +600,13 @@ export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
               : item.url;
             const isCopied = copiedId === item.id;
             const initial = (item.name.trim()[0] || "P").toUpperCase();
-            const folderKey = item.folderName || item.id;
-            const localSt = isComfyGroup ? pluginStatusMap[folderKey] : undefined;
+            const localSt = isComfyGroup ? pluginStatusMap[item.id] : undefined;
             const updSt = isComfyGroup ? updateMap[item.id] : undefined;
-            const isInstalled = Boolean(localSt?.installed);
-            const hasUpdate = Boolean(updSt?.has_update);
+            const isInstalled = Boolean(comfyConnected && localSt?.installed);
+            const needsRestart = Boolean(
+              comfyConnected && localSt?.needs_restart
+            );
+            const hasUpdate = Boolean(comfyConnected && updSt?.has_update);
             const isBusy = installingId === item.id;
 
             return (
@@ -498,7 +620,6 @@ export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
                 )}
               >
                 <div className="flex items-start gap-3">
-                  {/* 头像 */}
                   <div className="w-10 h-10 rounded-lg bg-[#0D0D0F] border border-white/[0.08] flex items-center justify-center shrink-0 overflow-hidden">
                     {item.avatar ? (
                       <img
@@ -535,11 +656,17 @@ export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
                             "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] shrink-0",
                             hasUpdate
                               ? "bg-amber-500/15 text-amber-300"
+                              : needsRestart
+                              ? "bg-sky-500/15 text-sky-300"
                               : "bg-emerald-500/15 text-emerald-300"
                           )}
                         >
                           <CheckCircle2 className="w-2.5 h-2.5" />
-                          {hasUpdate ? "有更新" : "已安装"}
+                          {hasUpdate
+                            ? "有更新"
+                            : needsRestart
+                            ? "待重启生效"
+                            : "已安装"}
                         </span>
                       )}
                     </div>
@@ -557,7 +684,7 @@ export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
                     <p className="text-[12px] text-zinc-300 leading-relaxed line-clamp-2 pt-0.5">
                       {item.summary}
                     </p>
-                    {isComfyGroup && updSt?.message && (
+                    {isComfyGroup && comfyConnected && updSt?.message && (
                       <div
                         className={cn(
                           "text-[11px] pt-0.5",
@@ -570,57 +697,87 @@ export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
                   </div>
                 </div>
 
-                {/* 底部操作栏：酒馆插件复制地址 vs ComfyUI 插件一键安装/升级 */}
+                {/* 底部操作栏 */}
                 {isComfyGroup ? (
                   <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.05]">
-                    <button
-                      type="button"
-                      disabled={Boolean(installingId)}
-                      onClick={() => void handleInstallComfyPlugin(item)}
-                      className={cn(
-                        "flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium transition-colors disabled:opacity-60",
-                        hasUpdate
-                          ? "bg-amber-400 text-zinc-950 hover:bg-amber-300"
-                          : isInstalled
-                            ? "bg-white/[0.07] text-zinc-100 hover:bg-white/[0.12] border border-white/[0.08]"
-                            : "bg-zinc-100 text-zinc-950 hover:bg-white"
-                      )}
-                    >
-                      {isBusy ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>正在安装...</span>
-                        </>
-                      ) : hasUpdate ? (
-                        <>
-                          <ArrowUpCircle className="w-3.5 h-3.5" />
-                          <span>一键升级</span>
-                        </>
-                      ) : isInstalled ? (
-                        <>
-                          <RefreshCw className="w-3.5 h-3.5" />
-                          <span>重新安装</span>
-                        </>
-                      ) : (
-                        <>
-                          <Download className="w-3.5 h-3.5" />
-                          <span>一键安装至 ComfyUI</span>
-                        </>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyUrl(item)}
-                      title="复制作者原仓库地址"
-                      className="p-1.5 rounded-md bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.06] text-zinc-400 hover:text-zinc-100 transition-colors shrink-0"
-                    >
-                      {isCopied ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
+                    {!comfyConnected ? (
+                      <div className="flex-1 text-[11.5px] text-zinc-500 truncate">
+                        ComfyUI 未连接，连接后自动检测安装状态
+                      </div>
+                    ) : scanningPlugins || probingComfyRoot ? (
+                      <div className="flex-1 inline-flex items-center gap-1.5 text-[11.5px] text-zinc-400">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>正在自动检测插件状态...</span>
+                      </div>
+                    ) : hasUpdate ? (
+                      <button
+                        type="button"
+                        disabled={Boolean(installingId)}
+                        onClick={() => void handleInstallComfyPlugin(item, true)}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-amber-400 text-zinc-950 hover:bg-amber-300 transition-colors disabled:opacity-60"
+                      >
+                        {isBusy ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>正在升级...</span>
+                          </>
+                        ) : (
+                          <>
+                            <ArrowUpCircle className="w-3.5 h-3.5" />
+                            <span>一键升级</span>
+                          </>
+                        )}
+                      </button>
+                    ) : isInstalled ? (
+                      <div className="flex-1 flex items-center gap-1.5 min-w-0">
+                        <button
+                          type="button"
+                          disabled
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] bg-white/[0.03] text-zinc-500 border border-white/[0.05] cursor-default select-none"
+                        >
+                          <Check className="w-3.5 h-3.5 text-emerald-500/70" />
+                          <span>
+                            {needsRestart
+                              ? "已安装 · 重启 ComfyUI 生效"
+                              : "已安装"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(installingId)}
+                          onClick={() =>
+                            void handleInstallComfyPlugin(item, true)
+                          }
+                          title="修复重装"
+                          className="p-1.5 rounded-md text-zinc-600 hover:text-zinc-300 hover:bg-white/[0.05] transition-colors shrink-0 disabled:opacity-40"
+                        >
+                          {isBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <RotateCw className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={Boolean(installingId)}
+                        onClick={() => void handleInstallComfyPlugin(item, false)}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-zinc-100 text-zinc-950 hover:bg-white transition-colors disabled:opacity-60"
+                      >
+                        {isBusy ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>正在安装...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Download className="w-3.5 h-3.5" />
+                            <span>安装到 ComfyUI</span>
+                          </>
+                        )}
+                      </button>
+                    )}
 
                     <button
                       type="button"

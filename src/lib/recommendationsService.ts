@@ -13,9 +13,11 @@ export interface RecommendationItem {
   summary: string;
   pinned?: boolean;
   tags?: string[];
-  // ComfyUI 插件一键安装与更新字段
+  // ComfyUI 插件一键安装与双重检测字段
   installType?: "github" | "zip";
   folderName?: string;
+  altFolderNames?: string[];
+  requiredNode?: string;
   githubRepo?: string;
   branch?: string;
   zipUrl?: string;
@@ -38,8 +40,13 @@ export interface RecommendationsCatalog {
 }
 
 export interface ComfyPluginLocalStatus {
+  id: string;
   folder_name: string;
+  matched_folder: string;
   installed: boolean;
+  disk_installed: boolean;
+  node_loaded: boolean;
+  needs_restart: boolean;
   install_path: string;
   installed_version: string;
   installed_sha: string;
@@ -51,6 +58,22 @@ export interface ScanComfyPluginsResult {
   root_valid: boolean;
   custom_nodes_dir: string;
   statuses: ComfyPluginLocalStatus[];
+}
+
+export interface DetectComfyRootResult {
+  found: boolean;
+  is_local: boolean;
+  comfy_root: string;
+  custom_nodes_dir: string;
+  reason: string;
+}
+
+export interface ResolvedLauncherInfo {
+  launcher_path: string;
+  display_name: string;
+  target_path: string;
+  working_dir: string;
+  detected_comfy_root: string;
 }
 
 export interface ComfyPluginUpdateStatus {
@@ -76,7 +99,7 @@ export interface ComfyPluginInstallResult {
 export const DEFAULT_RECOMMENDATIONS_URL =
   "https://raw.githubusercontent.com/shuoshuo1234/moondock/main/ecosystem/recommendations.json";
 
-const RECOMMENDATIONS_CACHE_KEY = "moondock.ecosystem.recommendations.v2";
+const RECOMMENDATIONS_CACHE_KEY = "moondock.ecosystem.recommendations.v3";
 
 export const FALLBACK_RECOMMENDATIONS: RecommendationsCatalog = {
   schema_version: 2,
@@ -134,10 +157,7 @@ export const FALLBACK_RECOMMENDATIONS: RecommendationsCatalog = {
       id: "comfyui-plugins",
       label: "ComfyUI 插件",
       kind: "comfyui",
-      subCategories: [
-        { id: "core", label: "生图必备" },
-        { id: "tools", label: "效率管理" },
-      ],
+      subCategories: [{ id: "core", label: "生图必备" }],
       items: [
         {
           id: "comfyui-snapref-moss",
@@ -152,26 +172,12 @@ export const FALLBACK_RECOMMENDATIONS: RecommendationsCatalog = {
           tags: ["MOSS必备", "免依赖封装"],
           installType: "zip",
           folderName: "ComfyUI-SnapRef-Moss",
+          altFolderNames: ["SnapRef-Moss-PRE1", "SnapRef-Moss"],
+          requiredNode: "SnapRefMoss",
           zipUrl:
             "https://raw.githubusercontent.com/shuoshuo1234/moondock/main/ecosystem/comfyui-nodes/ComfyUI-SnapRef-Moss.zip",
           version: "0.1.0",
           ensureModelsSubdir: "snapref_moss",
-        },
-        {
-          id: "comfyui-manager",
-          name: "ComfyUI-Manager 插件管理器",
-          author: "ltdrdata",
-          avatar: "",
-          subCategory: "tools",
-          url: "https://github.com/ltdrdata/ComfyUI-Manager",
-          summary:
-            "ComfyUI 社区最常用的节点管理器，支持补全缺失节点与一键管理扩展；直连作者 GitHub 安装并支持检测更新。",
-          pinned: false,
-          tags: ["GitHub直连", "可检测更新"],
-          installType: "github",
-          folderName: "ComfyUI-Manager",
-          githubRepo: "ltdrdata/ComfyUI-Manager",
-          branch: "main",
         },
       ],
     },
@@ -246,15 +252,50 @@ export function itemToComfyPluginSpec(item: RecommendationItem) {
   };
 }
 
-export async function scanComfyPlugins(
-  comfyRoot: string,
-  folderNames: string[]
-): Promise<ScanComfyPluginsResult> {
+export async function scanComfyPlugins(params: {
+  comfyRoot: string;
+  comfyUrl?: string | null;
+  items: RecommendationItem[];
+}): Promise<ScanComfyPluginsResult> {
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<ScanComfyPluginsResult>("scan_comfy_plugins", {
-    comfyRoot,
-    folderNames,
+    comfyRoot: params.comfyRoot,
+    comfyUrl: params.comfyUrl?.trim() || null,
+    queries: params.items.map((it) => ({
+      id: it.id,
+      folder_name: it.folderName || it.id,
+      alt_folder_names: it.altFolderNames ?? [],
+      required_node: it.requiredNode ?? null,
+    })),
   });
+}
+
+export async function detectRunningComfyRoot(
+  comfyUrl: string
+): Promise<DetectComfyRootResult> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<DetectComfyRootResult>("detect_running_comfy_root", {
+    comfyUrl,
+  });
+}
+
+export async function pickComfyLauncher(): Promise<ResolvedLauncherInfo | null> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<ResolvedLauncherInfo | null>("pick_comfy_launcher");
+}
+
+export async function resolveComfyLauncher(
+  path: string
+): Promise<ResolvedLauncherInfo> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<ResolvedLauncherInfo>("resolve_comfy_launcher", { path });
+}
+
+export async function launchComfyLauncher(
+  launcherPath: string
+): Promise<string> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<string>("launch_comfy_launcher", { launcherPath });
 }
 
 export async function checkComfyPluginUpdates(params: {

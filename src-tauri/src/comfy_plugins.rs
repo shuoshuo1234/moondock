@@ -45,15 +45,57 @@ fn validate_folder_name(name: &str) -> Result<String, String> {
     Ok(clean.to_string())
 }
 
+fn is_comfy_base_dir(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    dir.join("custom_nodes").is_dir()
+        || dir.join("models").is_dir()
+        || (dir.join("main.py").is_file() && dir.join("comfy").is_dir())
+}
+
 fn resolve_comfy_base(comfy_root: &Path) -> PathBuf {
-    if comfy_root.join("custom_nodes").is_dir() || comfy_root.join("models").is_dir() {
+    if is_comfy_base_dir(comfy_root) {
         return comfy_root.to_path_buf();
     }
-    let nested = comfy_root.join("ComfyUI");
-    if nested.join("custom_nodes").is_dir() || nested.join("models").is_dir() || nested.is_dir() {
-        return nested;
+    for sub in ["ComfyUI", "comfyui"] {
+        let nested = comfy_root.join(sub);
+        if is_comfy_base_dir(&nested) {
+            return nested;
+        }
     }
     comfy_root.to_path_buf()
+}
+
+fn find_comfy_root_near(start: &Path) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let base = if start.is_file() {
+        start.parent().map(|p| p.to_path_buf())
+    } else {
+        Some(start.to_path_buf())
+    }?;
+    candidates.push(base.clone());
+    for sub in ["ComfyUI", "comfyui"] {
+        candidates.push(base.join(sub));
+    }
+    if let Some(p1) = base.parent() {
+        candidates.push(p1.to_path_buf());
+        for sub in ["ComfyUI", "comfyui"] {
+            candidates.push(p1.join(sub));
+        }
+        if let Some(p2) = p1.parent() {
+            candidates.push(p2.to_path_buf());
+            for sub in ["ComfyUI", "comfyui"] {
+                candidates.push(p2.join(sub));
+            }
+        }
+    }
+    for cand in candidates {
+        if is_comfy_base_dir(&cand) {
+            return Some(cand);
+        }
+    }
+    None
 }
 
 fn resolve_custom_nodes_dir(comfy_root: &Path) -> PathBuf {
@@ -83,9 +125,24 @@ struct InstalledNodeMeta {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ComfyPluginLocalStatus {
+pub struct ComfyPluginScanQuery {
+    pub id: String,
     pub folder_name: String,
+    #[serde(default)]
+    pub alt_folder_names: Vec<String>,
+    #[serde(default)]
+    pub required_node: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComfyPluginLocalStatus {
+    pub id: String,
+    pub folder_name: String,
+    pub matched_folder: String,
     pub installed: bool,
+    pub disk_installed: bool,
+    pub node_loaded: bool,
+    pub needs_restart: bool,
     pub install_path: String,
     pub installed_version: String,
     pub installed_sha: String,
@@ -98,6 +155,24 @@ pub struct ScanComfyPluginsResult {
     pub root_valid: bool,
     pub custom_nodes_dir: String,
     pub statuses: Vec<ComfyPluginLocalStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectComfyRootResult {
+    pub found: bool,
+    pub is_local: bool,
+    pub comfy_root: String,
+    pub custom_nodes_dir: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolvedLauncherInfo {
+    pub launcher_path: String,
+    pub display_name: String,
+    pub target_path: String,
+    pub working_dir: String,
+    pub detected_comfy_root: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -159,18 +234,67 @@ fn read_git_head_sha(dir: &Path) -> String {
     String::new()
 }
 
-fn read_local_status(custom_nodes: &Path, folder_name: &str) -> ComfyPluginLocalStatus {
-    let dir = custom_nodes.join(folder_name);
-    let installed = dir.is_dir()
-        && fs::read_dir(&dir)
+fn is_non_empty_dir(dir: &Path) -> bool {
+    dir.is_dir()
+        && fs::read_dir(dir)
             .map(|mut rd| rd.next().is_some())
-            .unwrap_or(false);
+            .unwrap_or(false)
+}
+
+fn check_comfy_node_loaded(comfy_url: &str, node_name: &str) -> bool {
+    let base = comfy_url.trim().trim_end_matches('/');
+    let node = node_name.trim();
+    if base.is_empty() || node.is_empty() {
+        return false;
+    }
+    let url = format!("{}/object_info/{}", base, node);
+    let mut cmd = Command::new("curl.exe");
+    cmd.args(["-sS", "--connect-timeout", "2", "--max-time", "4", &url]);
+    configure_hidden(&mut cmd);
+    let Ok(out) = cmd.output() else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+        return false;
+    };
+    val.get(node).is_some()
+}
+
+fn read_local_status(
+    custom_nodes: &Path,
+    id: &str,
+    folder_name: &str,
+    alt_folder_names: &[String],
+    comfy_url: Option<&str>,
+    required_node: Option<&str>,
+) -> ComfyPluginLocalStatus {
+    let mut matched_folder = folder_name.to_string();
+    let mut matched_dir = custom_nodes.join(folder_name);
+    let mut disk_installed = is_non_empty_dir(&matched_dir);
+
+    if !disk_installed {
+        for alt in alt_folder_names {
+            if let Ok(valid_alt) = validate_folder_name(alt) {
+                let cand = custom_nodes.join(&valid_alt);
+                if is_non_empty_dir(&cand) {
+                    disk_installed = true;
+                    matched_folder = valid_alt;
+                    matched_dir = cand;
+                    break;
+                }
+            }
+        }
+    }
+
     let mut installed_version = String::new();
     let mut installed_sha = String::new();
     let mut updated_at = 0u64;
 
-    if installed {
-        let meta_path = dir.join(".moondock-node.json");
+    if disk_installed {
+        let meta_path = matched_dir.join(".moondock-node.json");
         if let Ok(raw) = fs::read_to_string(&meta_path) {
             if let Ok(meta) = serde_json::from_str::<InstalledNodeMeta>(&raw) {
                 installed_version = meta.version;
@@ -179,18 +303,367 @@ fn read_local_status(custom_nodes: &Path, folder_name: &str) -> ComfyPluginLocal
             }
         }
         if installed_sha.is_empty() {
-            installed_sha = read_git_head_sha(&dir);
+            installed_sha = read_git_head_sha(&matched_dir);
         }
     }
 
+    let node_loaded = match (comfy_url, required_node) {
+        (Some(url), Some(node)) if !url.trim().is_empty() && !node.trim().is_empty() => {
+            check_comfy_node_loaded(url, node)
+        }
+        _ => false,
+    };
+
+    let installed = disk_installed || node_loaded;
+    let needs_restart = disk_installed && !node_loaded && required_node.is_some() && comfy_url.is_some();
+
     ComfyPluginLocalStatus {
+        id: id.to_string(),
         folder_name: folder_name.to_string(),
+        matched_folder,
         installed,
-        install_path: dir.to_string_lossy().to_string(),
+        disk_installed,
+        node_loaded,
+        needs_restart,
+        install_path: matched_dir.to_string_lossy().to_string(),
         installed_version,
         installed_sha,
         updated_at,
     }
+}
+
+fn parse_host_and_port(raw_url: &str) -> (String, u16) {
+    let trimmed = raw_url.trim();
+    let without_scheme = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .unwrap_or(trimmed);
+    let host_port = without_scheme.split('/').next().unwrap_or("");
+    if let Some((h, p)) = host_port.rsplit_once(':') {
+        let port = p.parse::<u16>().unwrap_or(8188);
+        (h.trim_matches(['[', ']']).to_ascii_lowercase(), port)
+    } else {
+        (host_port.trim_matches(['[', ']']).to_ascii_lowercase(), 8188)
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "" | "127.0.0.1" | "localhost" | "::1" | "0.0.0.0")
+}
+
+fn extract_paths_from_cmdline(cmdline: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let lower = cmdline.to_ascii_lowercase();
+    if let Some(idx) = lower.find("main.py") {
+        let end = idx + "main.py".len();
+        let before = &cmdline[..idx];
+        // 先找紧邻的引号起点
+        let start = if let Some(q) = before.rfind('"') {
+            q + 1
+        } else if let Some(q) = before.rfind('\'') {
+            q + 1
+        } else {
+            // 查找盘符起点如 D:\ 或 E:\
+            let mut drive_pos = None;
+            let bytes = before.as_bytes();
+            for i in (0..bytes.len().saturating_sub(2)).rev() {
+                if bytes[i].is_ascii_alphabetic()
+                    && bytes[i + 1] == b':'
+                    && (bytes[i + 2] == b'\\' || bytes[i + 2] == b'/')
+                {
+                    drive_pos = Some(i);
+                    break;
+                }
+            }
+            drive_pos.unwrap_or_else(|| before.rfind(' ').map(|p| p + 1).unwrap_or(0))
+        };
+        if start < end {
+            let candidate = cmdline[start..end].trim().trim_matches('"').trim_matches('\'');
+            let p = PathBuf::from(candidate);
+            if let Some(parent) = p.parent() {
+                found.push(parent.to_path_buf());
+            }
+        }
+    }
+    found
+}
+
+#[tauri::command]
+pub async fn detect_running_comfy_root(
+    comfy_url: String,
+) -> Result<DetectComfyRootResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (host, port) = parse_host_and_port(&comfy_url);
+        if !is_loopback_host(&host) {
+            return Ok(DetectComfyRootResult {
+                found: false,
+                is_local: false,
+                comfy_root: String::new(),
+                custom_nodes_dir: String::new(),
+                reason: "remote_host".to_string(),
+            });
+        }
+
+        let ps_script = format!(
+            "$ErrorActionPreference = 'SilentlyContinue'\r\n\
+             $pids = @()\r\n\
+             $conns = Get-NetTCPConnection -LocalPort {port} -State Listen\r\n\
+             if ($conns) {{ $pids = $conns | Select-Object -ExpandProperty OwningProcess -Unique }}\r\n\
+             if (-not $pids -or $pids.Count -eq 0) {{\r\n\
+               $lines = netstat -ano -p tcp | Select-String ':{port}\\s+.*LISTENING'\r\n\
+               foreach ($l in $lines) {{\r\n\
+                 $parts = ($l.ToString().Trim() -split '\\s+')\r\n\
+                 if ($parts.Length -ge 5) {{ $pids += [int]$parts[-1] }}\r\n\
+               }}\r\n\
+               $pids = $pids | Select-Object -Unique\r\n\
+             }}\r\n\
+             foreach ($procId in $pids) {{\r\n\
+               $p = Get-CimInstance Win32_Process -Filter \"ProcessId=$procId\"\r\n\
+               if ($p) {{\r\n\
+                 Write-Output ('EXE=' + ($p.ExecutablePath -replace '[\\r\\n]+', ' '))\r\n\
+                 Write-Output ('CMD=' + ($p.CommandLine -replace '[\\r\\n]+', ' '))\r\n\
+               }}\r\n\
+             }}",
+            port = port
+        );
+
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-Command", &ps_script]);
+        configure_hidden(&mut cmd);
+
+        let Ok(out) = cmd.output() else {
+            return Ok(DetectComfyRootResult {
+                found: false,
+                is_local: true,
+                comfy_root: String::new(),
+                custom_nodes_dir: String::new(),
+                reason: "probe_failed".to_string(),
+            });
+        };
+
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let mut candidate_roots: Vec<PathBuf> = Vec::new();
+        let mut exe_paths: Vec<PathBuf> = Vec::new();
+
+        for line in stdout.lines() {
+            if let Some(rest) = line.strip_prefix("CMD=") {
+                for p in extract_paths_from_cmdline(rest) {
+                    candidate_roots.push(p);
+                }
+            } else if let Some(rest) = line.strip_prefix("EXE=") {
+                let t = rest.trim();
+                if !t.is_empty() {
+                    exe_paths.push(PathBuf::from(t));
+                }
+            }
+        }
+
+        // 先尝试从命令行直接提取到的 main.py 目录
+        for cand in &candidate_roots {
+            if let Some(root) = find_comfy_root_near(cand) {
+                let cn = resolve_custom_nodes_dir(&root);
+                return Ok(DetectComfyRootResult {
+                    found: true,
+                    is_local: true,
+                    comfy_root: root.to_string_lossy().to_string(),
+                    custom_nodes_dir: cn.to_string_lossy().to_string(),
+                    reason: "cmdline".to_string(),
+                });
+            }
+        }
+
+        // 再尝试从 python.exe 所在路径向上探测（如 python_embeded\python.exe -> 上级的 ComfyUI）
+        for exe in &exe_paths {
+            if let Some(root) = find_comfy_root_near(exe) {
+                let cn = resolve_custom_nodes_dir(&root);
+                return Ok(DetectComfyRootResult {
+                    found: true,
+                    is_local: true,
+                    comfy_root: root.to_string_lossy().to_string(),
+                    custom_nodes_dir: cn.to_string_lossy().to_string(),
+                    reason: "exe_neighbor".to_string(),
+                });
+            }
+        }
+
+        Ok(DetectComfyRootResult {
+            found: false,
+            is_local: true,
+            comfy_root: String::new(),
+            custom_nodes_dir: String::new(),
+            reason: "not_found".to_string(),
+        })
+    })
+    .await
+    .map_err(|e| format!("反查 ComfyUI 根目录异常: {}", e))?
+}
+
+fn resolve_launcher_sync(raw_path: &str) -> Result<ResolvedLauncherInfo, String> {
+    let trimmed = raw_path.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return Err("启动器路径为空".to_string());
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_file() {
+        return Err(format!("未找到启动器文件: {}", trimmed));
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "lnk" | "exe" | "bat" | "cmd") {
+        return Err("仅支持 .lnk 快捷方式、.exe 启动器或 .bat/.cmd 启动脚本".to_string());
+    }
+
+    let display_name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("ComfyUI 启动器")
+        .to_string();
+
+    let mut target_path = path.to_string_lossy().to_string();
+    let mut working_dir = path
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    if ext == "lnk" {
+        let escaped = trimmed.replace('\'', "''");
+        let script = format!(
+            "$ws = New-Object -ComObject WScript.Shell; \
+             $sc = $ws.CreateShortcut('{p}'); \
+             Write-Output ('TARGET=' + $sc.TargetPath); \
+             Write-Output ('WORKDIR=' + $sc.WorkingDirectory)",
+            p = escaped
+        );
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-Command", &script]);
+        configure_hidden(&mut cmd);
+        if let Ok(out) = cmd.output() {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            for line in txt.lines() {
+                if let Some(t) = line.strip_prefix("TARGET=") {
+                    let clean = t.trim();
+                    if !clean.is_empty() {
+                        target_path = clean.to_string();
+                    }
+                } else if let Some(w) = line.strip_prefix("WORKDIR=") {
+                    let clean = w.trim();
+                    if !clean.is_empty() {
+                        working_dir = clean.to_string();
+                    }
+                }
+            }
+        }
+        if working_dir.is_empty() {
+            if let Some(parent) = Path::new(&target_path).parent() {
+                working_dir = parent.to_string_lossy().to_string();
+            }
+        }
+    }
+
+    let detected_root = find_comfy_root_near(Path::new(&target_path))
+        .or_else(|| {
+            if !working_dir.is_empty() {
+                find_comfy_root_near(Path::new(&working_dir))
+            } else {
+                None
+            }
+        })
+        .or_else(|| find_comfy_root_near(&path))
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    Ok(ResolvedLauncherInfo {
+        launcher_path: path.to_string_lossy().to_string(),
+        display_name,
+        target_path,
+        working_dir,
+        detected_comfy_root: detected_root,
+    })
+}
+
+#[tauri::command]
+pub async fn resolve_comfy_launcher(path: String) -> Result<ResolvedLauncherInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || resolve_launcher_sync(&path))
+        .await
+        .map_err(|e| format!("解析启动器失败: {}", e))?
+}
+
+#[tauri::command]
+pub async fn pick_comfy_launcher() -> Result<Option<ResolvedLauncherInfo>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = '选择常用的 ComfyUI 启动器或桌面快捷方式'
+$dlg.Filter = 'ComfyUI 启动器 (*.lnk;*.exe;*.bat;*.cmd)|*.lnk;*.exe;*.bat;*.cmd|所有文件 (*.*)|*.*'
+$dlg.DereferenceLinks = $false
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    Write-Output $dlg.FileName
+}
+"#;
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-STA", "-Command", script]);
+        configure_hidden(&mut cmd);
+        let out = cmd
+            .output()
+            .map_err(|e| format!("打开文件选择框失败: {}", e))?;
+        let selected = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if selected.is_empty() {
+            return Ok(None);
+        }
+        resolve_launcher_sync(&selected).map(Some)
+    })
+    .await
+    .map_err(|e| format!("选择启动器异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn launch_comfy_launcher(launcher_path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let info = resolve_launcher_sync(&launcher_path)?;
+        let file_ps = info.launcher_path.replace('\'', "''");
+        let work_dir = if !info.working_dir.trim().is_empty()
+            && Path::new(&info.working_dir).is_dir()
+        {
+            info.working_dir.clone()
+        } else {
+            Path::new(&info.launcher_path)
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default()
+        };
+        let work_ps = work_dir.replace('\'', "''");
+
+        let script = if !work_ps.is_empty() {
+            format!(
+                "Start-Process -FilePath '{f}' -WorkingDirectory '{w}'",
+                f = file_ps,
+                w = work_ps
+            )
+        } else {
+            format!("Start-Process -FilePath '{f}'", f = file_ps)
+        };
+
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-Command", &script]);
+        configure_hidden(&mut cmd);
+        let out = cmd
+            .output()
+            .map_err(|e| format!("启动 ComfyUI 失败: {}", e))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(format!("启动 ComfyUI 失败: {}", err));
+        }
+        Ok(format!(
+            "已拉起「{}」，请稍候等待 ComfyUI 完成初始化...",
+            info.display_name
+        ))
+    })
+    .await
+    .map_err(|e| format!("启动 ComfyUI 任务异常: {}", e))?
 }
 
 fn build_download_candidates(
@@ -403,31 +876,39 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
 #[tauri::command]
 pub async fn scan_comfy_plugins(
     comfy_root: String,
-    folder_names: Vec<String>,
+    comfy_url: Option<String>,
+    queries: Vec<ComfyPluginScanQuery>,
 ) -> Result<ScanComfyPluginsResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let trimmed = comfy_root.trim();
-        if trimmed.is_empty() {
-            return Ok(ScanComfyPluginsResult {
-                comfy_root: String::new(),
-                root_valid: false,
-                custom_nodes_dir: String::new(),
-                statuses: Vec::new(),
-            });
-        }
         let root_path = PathBuf::from(trimmed);
-        let root_valid = root_path.is_dir();
-        let custom_nodes = resolve_custom_nodes_dir(&root_path);
+        let root_valid = !trimmed.is_empty() && root_path.is_dir();
+        let custom_nodes = if root_valid {
+            resolve_custom_nodes_dir(&root_path)
+        } else {
+            PathBuf::new()
+        };
         let mut statuses = Vec::new();
-        for name in folder_names {
-            if let Ok(valid_name) = validate_folder_name(&name) {
-                statuses.push(read_local_status(&custom_nodes, &valid_name));
+        for q in queries {
+            if let Ok(valid_name) = validate_folder_name(&q.folder_name) {
+                statuses.push(read_local_status(
+                    &custom_nodes,
+                    &q.id,
+                    &valid_name,
+                    &q.alt_folder_names,
+                    comfy_url.as_deref(),
+                    q.required_node.as_deref(),
+                ));
             }
         }
         Ok(ScanComfyPluginsResult {
             comfy_root: trimmed.to_string(),
             root_valid,
-            custom_nodes_dir: custom_nodes.to_string_lossy().to_string(),
+            custom_nodes_dir: if root_valid {
+                custom_nodes.to_string_lossy().to_string()
+            } else {
+                String::new()
+            },
             statuses,
         })
     })
@@ -450,7 +931,7 @@ pub async fn check_comfy_plugin_updates(
             let Ok(folder) = validate_folder_name(&spec.folder_name) else {
                 continue;
             };
-            let local = read_local_status(&custom_nodes, &folder);
+            let local = read_local_status(&custom_nodes, &spec.id, &folder, &[], None, None);
             if !local.installed {
                 results.push(ComfyPluginUpdateStatus {
                     id: spec.id,
@@ -486,7 +967,7 @@ pub async fn check_comfy_plugin_updates(
                         let has_update = !local.installed_sha.is_empty()
                             && !remote_sha.eq_ignore_ascii_case(&local.installed_sha);
                         let msg = if local.installed_sha.is_empty() {
-                            format!("已安装（最新提交 {}，可重装以接入版本追踪）", remote_short)
+                            format!("已安装（最新提交 {}）", remote_short)
                         } else if has_update {
                             format!("发现新版本：{} → {}", local_short, remote_short)
                         } else {

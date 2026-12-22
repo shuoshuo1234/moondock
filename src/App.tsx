@@ -88,6 +88,12 @@ import {
   type ThemeMode,
 } from "./lib/themeStore";
 import {
+  detectRunningComfyRoot,
+  launchComfyLauncher,
+  pickComfyLauncher,
+  resolveComfyLauncher,
+} from "./lib/recommendationsService";
+import {
   FEEDBACK_REPO,
   hasUnseenIssueUpdates,
   loadSponsorAutoExpand,
@@ -99,6 +105,7 @@ import {
 const VOICE_ROOT_STORAGE_KEY = "moondock.voice.rootDir.v1";
 const COMFY_URL_STORAGE_KEY = "moondock.comfy.url.v1";
 const COMFY_ROOT_STORAGE_KEY = "moondock.comfy.rootDir.v1";
+const COMFY_LAUNCHER_STORAGE_KEY = "moondock.comfy.launcherPath.v1";
 const CLOSE_TO_TRAY_STORAGE_KEY = "moondock.window.closeToTray.v1";
 const AUTO_FIREWALL_STORAGE_KEY = "moondock.network.autoFirewall.v1";
 const SIDECAR_PORT = 7881;
@@ -171,11 +178,33 @@ export function App() {
     }
   });
   const [comfyConnected, setComfyConnected] = useState(false);
+  const [comfyLauncherPath, setComfyLauncherPath] = useState<string>(() => {
+    try {
+      return localStorage.getItem(COMFY_LAUNCHER_STORAGE_KEY) || "";
+    } catch {
+      return "";
+    }
+  });
+  const [launchingComfy, setLaunchingComfy] = useState(false);
+  const comfyAutoDetectDoneRef = useRef<string>("");
 
   const handleComfyRootDirChange = useCallback((nextDir: string) => {
     setComfyRootDir(nextDir);
     try {
       localStorage.setItem(COMFY_ROOT_STORAGE_KEY, nextDir);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleComfyLauncherPathChange = useCallback((nextPath: string) => {
+    setComfyLauncherPath(nextPath);
+    try {
+      if (nextPath) {
+        localStorage.setItem(COMFY_LAUNCHER_STORAGE_KEY, nextPath);
+      } else {
+        localStorage.removeItem(COMFY_LAUNCHER_STORAGE_KEY);
+      }
     } catch {
       // ignore
     }
@@ -452,6 +481,125 @@ export function App() {
     }, 6000);
     return () => window.clearInterval(timer);
   }, [syncComfyStatus]);
+
+  // 一旦检测到 ComfyUI 已连接且尚未记录本地目录，自动从本机运行进程反查 ComfyUI 根目录
+  useEffect(() => {
+    if (!comfyConnected) {
+      comfyAutoDetectDoneRef.current = "";
+      return;
+    }
+    if (comfyRootDir.trim()) return;
+    if (comfyAutoDetectDoneRef.current === comfyUrl) return;
+    comfyAutoDetectDoneRef.current = comfyUrl;
+    let cancelled = false;
+    void detectRunningComfyRoot(comfyUrl)
+      .then((res) => {
+        if (!cancelled && res.found && res.comfy_root) {
+          handleComfyRootDirChange(res.comfy_root);
+          appendLog("comfy", "info", `[ComfyUI] 连接后自动识别本机目录：${res.comfy_root}`);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [comfyConnected, comfyRootDir, comfyUrl, handleComfyRootDirChange, appendLog]);
+
+  const handleBindComfyLauncherPath = useCallback(
+    async (rawPath: string) => {
+      try {
+        const info = await resolveComfyLauncher(rawPath);
+        handleComfyLauncherPathChange(info.launcher_path);
+        if (info.detected_comfy_root && !comfyRootDir.trim()) {
+          handleComfyRootDirChange(info.detected_comfy_root);
+          appendLog(
+            "comfy",
+            "info",
+            `[ComfyUI] 已绑定启动器「${info.display_name}」，并自动识别目录：${info.detected_comfy_root}`
+          );
+          pushToast(
+            "success",
+            `已绑定启动器「${info.display_name}」并自动识别 ComfyUI 目录`
+          );
+        } else {
+          appendLog(
+            "comfy",
+            "info",
+            `[ComfyUI] 已绑定启动器「${info.display_name}」(${info.launcher_path})`
+          );
+          pushToast("success", `已绑定常用 ComfyUI 启动器：${info.display_name}`);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        pushToast("error", `绑定启动器失败：${msg}`);
+      }
+    },
+    [comfyRootDir, handleComfyLauncherPathChange, handleComfyRootDirChange, appendLog, pushToast]
+  );
+
+  const handlePickComfyLauncher = useCallback(async () => {
+    try {
+      const info = await pickComfyLauncher();
+      if (!info) return;
+      handleComfyLauncherPathChange(info.launcher_path);
+      if (info.detected_comfy_root && !comfyRootDir.trim()) {
+        handleComfyRootDirChange(info.detected_comfy_root);
+        appendLog(
+          "comfy",
+          "info",
+          `[ComfyUI] 已绑定启动器「${info.display_name}」，并自动识别目录：${info.detected_comfy_root}`
+        );
+        pushToast(
+          "success",
+          `已绑定启动器「${info.display_name}」并自动识别 ComfyUI 目录`
+        );
+      } else {
+        appendLog(
+          "comfy",
+          "info",
+          `[ComfyUI] 已绑定启动器「${info.display_name}」(${info.launcher_path})`
+        );
+        pushToast("success", `已绑定常用 ComfyUI 启动器：${info.display_name}`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      pushToast("error", `选择启动器失败：${msg}`);
+    }
+  }, [comfyRootDir, handleComfyLauncherPathChange, handleComfyRootDirChange, appendLog, pushToast]);
+
+  const handleClearComfyLauncher = useCallback(() => {
+    handleComfyLauncherPathChange("");
+    pushToast("info", "已清除 ComfyUI 启动器绑定");
+  }, [handleComfyLauncherPathChange, pushToast]);
+
+  const handleLaunchComfy = useCallback(async () => {
+    if (launchingComfy) return;
+    if (!comfyLauncherPath.trim()) {
+      await handlePickComfyLauncher();
+      return;
+    }
+    setLaunchingComfy(true);
+    try {
+      const msg = await launchComfyLauncher(comfyLauncherPath);
+      pushToast("success", msg);
+      appendLog("comfy", "info", `[ComfyUI] ${msg}`);
+      window.setTimeout(() => void syncComfyStatus(), 3500);
+      window.setTimeout(() => void syncComfyStatus(), 8000);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      pushToast("error", msg);
+      appendLog("comfy", "error", `[ComfyUI] ${msg}`);
+    } finally {
+      window.setTimeout(() => setLaunchingComfy(false), 1200);
+    }
+  }, [
+    launchingComfy,
+    comfyLauncherPath,
+    handlePickComfyLauncher,
+    pushToast,
+    appendLog,
+    syncComfyStatus,
+  ]);
 
   // 启动时初始化状态、获取 LAN IP、扫描模型并订阅 Rust 实时日志流与更新进度流
   useEffect(() => {
@@ -1319,8 +1467,14 @@ export function App() {
   const handleImportFilePaths = useCallback(
     async (paths: string[]) => {
       if (!paths || paths.length === 0) return;
+      const launcherPaths = paths.filter((p) => /\.(lnk|exe|bat|cmd)$/i.test(p.trim()));
+      const otherPaths = paths.filter((p) => !/\.(lnk|exe|bat|cmd)$/i.test(p.trim()));
+      if (launcherPaths.length > 0) {
+        await handleBindComfyLauncherPath(launcherPaths[0]);
+      }
+      if (otherPaths.length === 0) return;
       try {
-        const res = await importDroppedFiles(voiceRootDir, paths);
+        const res = await importDroppedFiles(voiceRootDir, otherPaths);
         for (const item of res.items) {
           appendLog(
             "unpack",
@@ -1356,6 +1510,7 @@ export function App() {
       notifySidecarReloadPacks,
       refreshVoiceModels,
       refreshModelCatalog,
+      handleBindComfyLauncherPath,
     ]
   );
 
@@ -1902,6 +2057,9 @@ export function App() {
                   packCount={visiblePacks.length}
                   voiceCount={voices.length}
                   comfyConnected={comfyConnected}
+                  comfyLauncherPath={comfyLauncherPath}
+                  launchingComfy={launchingComfy}
+                  onLaunchComfy={() => void handleLaunchComfy()}
                   engineReady={
                     detectedRoot
                       ? detectedRoot.has_backend && detectedRoot.has_sidecar
@@ -2002,6 +2160,11 @@ export function App() {
                   onComfyRootDirChange={handleComfyRootDirChange}
                   comfyConnected={comfyConnected}
                   onComfyConnectedChange={setComfyConnected}
+                  comfyLauncherPath={comfyLauncherPath}
+                  launchingComfy={launchingComfy}
+                  onPickComfyLauncher={() => void handlePickComfyLauncher()}
+                  onClearComfyLauncher={handleClearComfyLauncher}
+                  onLaunchComfy={() => void handleLaunchComfy()}
                   voiceRootDir={voiceRootDir}
                   onVoiceRootDirChange={handleVoiceRootDirChange}
                   onVoiceModelsUpdated={() => {
@@ -2022,8 +2185,14 @@ export function App() {
               {activeTab === "recommendations" && (
                 <RecommendationsPage
                   updateConfig={updateConfig}
+                  comfyConnected={comfyConnected}
+                  comfyUrl={comfyUrl}
                   comfyRootDir={comfyRootDir}
                   onComfyRootDirChange={handleComfyRootDirChange}
+                  comfyLauncherPath={comfyLauncherPath}
+                  launchingComfy={launchingComfy}
+                  onPickComfyLauncher={() => void handlePickComfyLauncher()}
+                  onLaunchComfy={() => void handleLaunchComfy()}
                   onToast={pushToast}
                   onAppendLog={appendLog}
                 />
@@ -2088,7 +2257,7 @@ export function App() {
           }
           ttsPort={SIDECAR_PORT}
           comfyConnected={comfyConnected}
-          appVersion={updaterState?.shell_version || "0.1.2"}
+          appVersion={updaterState?.shell_version || "0.1.3"}
           updateBadge={updateBadge}
           updateStatusLabel={updateStatusLabel}
           checkingUpdates={updateBusy === "checking"}
@@ -2134,6 +2303,10 @@ export function App() {
         comfyConnected={comfyConnected}
         comfyRootDir={comfyRootDir}
         onComfyRootDirChange={handleComfyRootDirChange}
+        comfyLauncherPath={comfyLauncherPath}
+        launchingComfy={launchingComfy}
+        onPickComfyLauncher={() => void handlePickComfyLauncher()}
+        onLaunchComfy={() => void handleLaunchComfy()}
         firewallAllowed={firewallAllowed}
         lanUrl={`http://${lanIp}:${SIDECAR_PORT}`}
         mirrorPrefix={updateConfig.mirror_prefixes?.[0]}

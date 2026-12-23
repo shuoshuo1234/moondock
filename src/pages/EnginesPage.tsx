@@ -61,10 +61,12 @@ import {
 const RECOMMENDED_BILI_UP_UID = "3706955862378568";
 const RECOMMENDED_BILI_UP_SPACE = `https://space.bilibili.com/${RECOMMENDED_BILI_UP_UID}`;
 
-type EngineGroupTab = "comfyui" | "voice" | "image" | "workflows";
+export type EngineGroupTab = "comfyui" | "voice" | "image" | "workflows";
 type VoiceEngineId = "breeze-tts-2";
 
 interface EnginesPageProps {
+  activeGroup?: EngineGroupTab;
+  onActiveGroupChange?: (tab: EngineGroupTab) => void;
   comfyUrl: string;
   onComfyUrlChange: (url: string) => void;
   comfyRootDir: string;
@@ -72,6 +74,7 @@ interface EnginesPageProps {
   comfyConnected: boolean;
   onComfyConnectedChange: (connected: boolean) => void;
   comfyLauncherPath?: string;
+  comfyLauncherIcon?: string;
   launchingComfy?: boolean;
   onPickComfyLauncher?: () => void;
   onClearComfyLauncher?: () => void;
@@ -148,6 +151,8 @@ async function openExternalLink(url: string) {
 }
 
 export const EnginesPage: React.FC<EnginesPageProps> = ({
+  activeGroup: controlledGroup,
+  onActiveGroupChange,
   comfyUrl,
   onComfyUrlChange,
   comfyRootDir,
@@ -155,6 +160,7 @@ export const EnginesPage: React.FC<EnginesPageProps> = ({
   comfyConnected,
   onComfyConnectedChange,
   comfyLauncherPath = "",
+  comfyLauncherIcon = "",
   launchingComfy = false,
   onPickComfyLauncher,
   onClearComfyLauncher,
@@ -172,7 +178,14 @@ export const EnginesPage: React.FC<EnginesPageProps> = ({
   onToast,
   onAppendLog,
 }) => {
-  const [activeGroup, setActiveGroup] = useState<EngineGroupTab>("comfyui");
+  const [internalGroup, setInternalGroup] = useState<EngineGroupTab>(
+    controlledGroup ?? "comfyui"
+  );
+  const activeGroup = controlledGroup ?? internalGroup;
+  const setActiveGroup = (next: EngineGroupTab) => {
+    setInternalGroup(next);
+    onActiveGroupChange?.(next);
+  };
   const [activeVoiceEngine, setActiveVoiceEngine] =
     useState<VoiceEngineId>("breeze-tts-2");
   const [imageSubView, setImageSubView] = useState<"catalog" | "search">("catalog");
@@ -759,16 +772,26 @@ export const EnginesPage: React.FC<EnginesPageProps> = ({
             {/* 常用 ComfyUI 启动器快捷代启 */}
             <div className="rounded-lg bg-[#0D0D0F] border border-dashed border-white/[0.1] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                <Rocket className="w-4 h-4 text-zinc-400 shrink-0" />
+                {comfyLauncherPath && comfyLauncherIcon ? (
+                  <img
+                    src={comfyLauncherIcon}
+                    alt=""
+                    className="w-6 h-6 rounded object-contain shrink-0"
+                  />
+                ) : (
+                  <Rocket className="w-4 h-4 text-zinc-400 shrink-0" />
+                )}
                 <div className="min-w-0">
                   <div className="text-[12px] text-zinc-200 truncate">
                     {comfyLauncherPath
-                      ? `常用启动器：${comfyLauncherPath.split(/[\\/]/).pop() || comfyLauncherPath}`
-                      : "常用 ComfyUI 启动器（支持拖入 .lnk 快捷方式 / .exe / .bat）"}
+                      ? `常用启动器：${(
+                          comfyLauncherPath.split(/[\\/]/).pop() || comfyLauncherPath
+                        ).replace(/\.lnk$/i, "")}`
+                      : "常用 ComfyUI 启动器（支持拖入快捷方式 / .exe / .bat）"}
                   </div>
                   <div className="text-[11px] font-mono text-zinc-500 truncate">
                     {comfyLauncherPath
-                      ? comfyLauncherPath
+                      ? comfyLauncherPath.replace(/\.lnk$/i, "")
                       : "拖入启动器或快捷方式即可自动识别目录，并在未连接时由月坞一键代启"}
                   </div>
                 </div>

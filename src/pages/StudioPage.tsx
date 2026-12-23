@@ -22,7 +22,9 @@ import {
   STYLE_PRESETS,
   alignDim16,
   buildDefaultMossWorkflow,
+  fetchComfyModelLists,
   getMossWorkflowPreset,
+  reconcileWorkflowModelsWithComfy,
   type MossWorkflowPresetId,
   type StylePreset,
 } from "../lib/comfyWorkflow";
@@ -526,9 +528,13 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     notify("info", `正在请求本地侧车切换显存并调用 ComfyUI（${activeWorkflow.shortLabel}）...`);
 
     try {
-      const refDataUrl = refImageUrl
-        ? await resolveReferenceImageDataUrl(refImageUrl, refOrigRel, rootDir)
-        : "";
+      const [refDataUrl, comfyLists] = await Promise.all([
+        refImageUrl
+          ? resolveReferenceImageDataUrl(refImageUrl, refOrigRel, rootDir)
+          : Promise.resolve(""),
+        fetchComfyModelLists(comfyUrl),
+      ]);
+      reconcileWorkflowModelsWithComfy(workflow, comfyLists);
       const res = await fetch(`${sidecarUrl.replace(/\/+$/, "")}/comfyui/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

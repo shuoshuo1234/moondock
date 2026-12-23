@@ -4,6 +4,7 @@ import { cn } from "../lib/utils";
 interface InfoHintProps {
   text: string;
   align?: "left" | "center" | "right";
+  tone?: "default" | "warn" | "error";
   className?: string;
 }
 
@@ -13,6 +14,7 @@ interface InfoHintProps {
 export const InfoHint: React.FC<InfoHintProps> = ({
   text,
   align = "left",
+  tone = "default",
   className,
 }) => {
   const [open, setOpen] = useState(false);
@@ -24,9 +26,16 @@ export const InfoHint: React.FC<InfoHintProps> = ({
       ? "left-1/2 -translate-x-1/2"
       : "left-0";
 
+  const btnToneClass =
+    tone === "error"
+      ? "border-rose-400/50 text-rose-300 hover:text-rose-200 hover:border-rose-400/80 bg-rose-500/10"
+      : tone === "warn"
+      ? "border-amber-400/45 text-amber-300 hover:text-amber-200 hover:border-amber-400/80 bg-amber-500/10"
+      : "border-white/[0.14] text-zinc-500 hover:text-zinc-200 hover:border-white/[0.28]";
+
   return (
     <span
-      className={cn("relative inline-flex items-center align-middle", className)}
+      className={cn("relative inline-flex items-center align-middle shrink-0", className)}
       onMouseEnter={() => setOpen(true)}
       onMouseLeave={() => setOpen(false)}
     >
@@ -35,7 +44,10 @@ export const InfoHint: React.FC<InfoHintProps> = ({
         aria-label="说明"
         onFocus={() => setOpen(true)}
         onBlur={() => setOpen(false)}
-        className="w-[15px] h-[15px] rounded-full border border-white/[0.14] text-zinc-500 hover:text-zinc-200 hover:border-white/[0.28] inline-flex items-center justify-center font-mono text-[10px] leading-none transition-colors cursor-default"
+        className={cn(
+          "w-[15px] h-[15px] rounded-full border inline-flex items-center justify-center font-mono text-[10px] leading-none transition-colors cursor-default",
+          btnToneClass
+        )}
       >
         !
       </button>
@@ -45,7 +57,7 @@ export const InfoHint: React.FC<InfoHintProps> = ({
           role="tooltip"
           data-keep-dark="true"
           className={cn(
-            "absolute top-full mt-1.5 z-[80] w-max max-w-[280px] px-2.5 py-1.5 rounded-lg bg-[#18181B]/95 backdrop-blur-md border border-white/[0.12] shadow-lg text-[11px] font-normal leading-relaxed text-zinc-300 pointer-events-none whitespace-normal text-left",
+            "absolute top-full mt-1.5 z-[80] w-max max-w-[300px] px-3 py-2 rounded-lg bg-[#18181B]/95 backdrop-blur-md border border-white/[0.12] shadow-xl text-[11px] font-normal leading-relaxed text-zinc-300 pointer-events-none whitespace-pre-line text-left",
             posClass
           )}
         >

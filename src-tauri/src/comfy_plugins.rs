@@ -173,6 +173,8 @@ pub struct ResolvedLauncherInfo {
     pub target_path: String,
     pub working_dir: String,
     pub detected_comfy_root: String,
+    #[serde(default)]
+    pub icon_data_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -498,6 +500,81 @@ pub async fn detect_running_comfy_root(
     .map_err(|e| format!("反查 ComfyUI 根目录异常: {}", e))?
 }
 
+fn extract_launcher_icon_data_url_sync(raw_path: &str, target_path: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        let raw_trimmed = raw_path.trim().trim_matches('"');
+        let target_trimmed = target_path.trim().trim_matches('"');
+        if raw_trimmed.is_empty() && target_trimmed.is_empty() {
+            return String::new();
+        }
+        let raw_esc = raw_trimmed.replace('\'', "''");
+        let target_esc = target_trimmed.replace('\'', "''");
+        let script = format!(
+            r#"
+$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -AssemblyName System.Drawing
+$raw = '{raw}'
+$target = '{target}'
+$candidates = @()
+if ($raw -and $raw.ToLowerInvariant().EndsWith('.lnk') -and (Test-Path -LiteralPath $raw)) {{
+  try {{
+    $ws = New-Object -ComObject WScript.Shell
+    $sc = $ws.CreateShortcut($raw)
+    if ($sc.IconLocation) {{
+      $iconLoc = ($sc.IconLocation -split ',')[0].Trim().Trim('"')
+      if ($iconLoc -and (Test-Path -LiteralPath $iconLoc)) {{ $candidates += $iconLoc }}
+    }}
+    if ($sc.TargetPath -and (Test-Path -LiteralPath $sc.TargetPath)) {{ $candidates += $sc.TargetPath }}
+  }} catch {{}}
+}}
+if ($target -and (Test-Path -LiteralPath $target)) {{ $candidates += $target }}
+if ($raw -and (Test-Path -LiteralPath $raw)) {{ $candidates += $raw }}
+foreach ($p in ($candidates | Select-Object -Unique)) {{
+  try {{
+    $ext = [System.IO.Path]::GetExtension($p).ToLowerInvariant()
+    if ($ext -in @('.bat', '.cmd')) {{ continue }}
+    $ico = [System.Drawing.Icon]::ExtractAssociatedIcon($p)
+    if ($ico) {{
+      $bmp = $ico.ToBitmap()
+      $ms = New-Object System.IO.MemoryStream
+      $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+      $b64 = [Convert]::ToBase64String($ms.ToArray())
+      $ms.Dispose()
+      $bmp.Dispose()
+      $ico.Dispose()
+      if ($b64) {{
+        Write-Output ('data:image/png;base64,' + $b64)
+        break
+      }}
+    }}
+  }} catch {{}}
+}}
+"#,
+            raw = raw_esc,
+            target = target_esc
+        );
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-Command", &script]);
+        configure_hidden(&mut cmd);
+        if let Ok(out) = cmd.output() {
+            let line = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .find(|l| l.starts_with("data:image/png;base64,"))
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            return line;
+        }
+        String::new()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (raw_path, target_path);
+        String::new()
+    }
+}
+
 fn resolve_launcher_sync(raw_path: &str) -> Result<ResolvedLauncherInfo, String> {
     let trimmed = raw_path.trim().trim_matches('"');
     if trimmed.is_empty() {
@@ -575,13 +652,87 @@ fn resolve_launcher_sync(raw_path: &str) -> Result<ResolvedLauncherInfo, String>
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
 
+    let icon_data_url =
+        extract_launcher_icon_data_url_sync(&path.to_string_lossy(), &target_path);
+
     Ok(ResolvedLauncherInfo {
         launcher_path: path.to_string_lossy().to_string(),
         display_name,
         target_path,
         working_dir,
         detected_comfy_root: detected_root,
+        icon_data_url,
     })
+}
+
+#[tauri::command]
+pub async fn get_launcher_icon(path: String) -> String {
+    tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = path.trim().trim_matches('"').to_string();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        extract_launcher_icon_data_url_sync(&trimmed, "")
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn fetch_node_input_choices(base: &str, node: &str, field: &str) -> Vec<String> {
+    let url = format!("{}/object_info/{}", base, node);
+    let mut cmd = Command::new("curl.exe");
+    cmd.args(["-sS", "--connect-timeout", "2", "--max-time", "4", &url]);
+    configure_hidden(&mut cmd);
+    let Ok(out) = cmd.output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+        return Vec::new();
+    };
+    val.get(node)
+        .and_then(|n| n.get("input"))
+        .and_then(|i| i.get("required"))
+        .and_then(|r| r.get(field))
+        .and_then(|f| f.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|choices| choices.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn fetch_comfy_model_lists(
+    comfy_url: String,
+) -> Result<std::collections::HashMap<String, Vec<String>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = comfy_url.trim().trim_end_matches('/').to_string();
+        if base.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let mut map = std::collections::HashMap::new();
+        for (key, node, field) in [
+            ("UNETLoader.unet_name", "UNETLoader", "unet_name"),
+            ("CLIPLoader.clip_name", "CLIPLoader", "clip_name"),
+            ("VAELoader.vae_name", "VAELoader", "vae_name"),
+            ("LoraLoaderModelOnly.lora_name", "LoraLoaderModelOnly", "lora_name"),
+            ("SnapRefMoss.adapter", "SnapRefMoss", "adapter"),
+        ] {
+            let list = fetch_node_input_choices(&base, node, field);
+            if !list.is_empty() {
+                map.insert(key.to_string(), list);
+            }
+        }
+        Ok(map)
+    })
+    .await
+    .map_err(|e| format!("拉取 ComfyUI 模型列表失败: {}", e))?
 }
 
 #[tauri::command]

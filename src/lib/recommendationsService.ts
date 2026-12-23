@@ -74,6 +74,7 @@ export interface ResolvedLauncherInfo {
   target_path: string;
   working_dir: string;
   detected_comfy_root: string;
+  icon_data_url?: string;
 }
 
 export interface ComfyPluginUpdateStatus {
@@ -296,6 +297,11 @@ export async function launchComfyLauncher(
 ): Promise<string> {
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<string>("launch_comfy_launcher", { launcherPath });
+}
+
+export async function getLauncherIcon(path: string): Promise<string> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<string>("get_launcher_icon", { path });
 }
 
 export async function checkComfyPluginUpdates(params: {

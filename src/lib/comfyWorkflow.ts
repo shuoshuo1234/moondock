@@ -350,3 +350,75 @@ export function buildDefaultMossWorkflow(options: {
 
   return workflow;
 }
+
+export type ComfyModelLists = Record<string, string[]>;
+
+export async function fetchComfyModelLists(
+  comfyUrl: string
+): Promise<ComfyModelLists> {
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<ComfyModelLists>("fetch_comfy_model_lists", {
+      comfyUrl,
+    });
+  } catch {
+    return {};
+  }
+}
+
+function matchModelChoice(current: string, choices: string[]): string | null {
+  if (!current || choices.length === 0) return null;
+  if (choices.includes(current)) return current;
+
+  const normCurrent = current.replace(/\\/g, "/").toLowerCase();
+  const exactNorm = choices.find(
+    (c) => c.replace(/\\/g, "/").toLowerCase() === normCurrent
+  );
+  if (exactNorm) return exactNorm;
+
+  const baseName = normCurrent.split("/").pop() || normCurrent;
+  const byBase = choices.find(
+    (c) => (c.replace(/\\/g, "/").toLowerCase().split("/").pop() || "") === baseName
+  );
+  return byBase ?? null;
+}
+
+/**
+ * 提交 ComfyUI 前按 ComfyUI 实际扫描到的模型清单自动纠偏路径，
+ * 彻底解决用户把模型放在根目录或自定义子目录时出现 Value not in list 报错。
+ */
+export function reconcileWorkflowModelsWithComfy(
+  workflow: Record<string, unknown>,
+  lists: ComfyModelLists
+): number {
+  const fieldMap: Array<{ classType: string; field: string; key: string }> = [
+    { classType: "UNETLoader", field: "unet_name", key: "UNETLoader.unet_name" },
+    { classType: "CLIPLoader", field: "clip_name", key: "CLIPLoader.clip_name" },
+    { classType: "VAELoader", field: "vae_name", key: "VAELoader.vae_name" },
+    {
+      classType: "LoraLoaderModelOnly",
+      field: "lora_name",
+      key: "LoraLoaderModelOnly.lora_name",
+    },
+    { classType: "SnapRefMoss", field: "adapter", key: "SnapRefMoss.adapter" },
+  ];
+
+  let adjusted = 0;
+  for (const node of Object.values(workflow)) {
+    if (!node || typeof node !== "object") continue;
+    const n = node as { class_type?: string; inputs?: Record<string, unknown> };
+    if (!n.class_type || !n.inputs) continue;
+    for (const rule of fieldMap) {
+      if (n.class_type !== rule.classType) continue;
+      const choices = lists[rule.key];
+      const curVal = n.inputs[rule.field];
+      if (!choices || choices.length === 0 || typeof curVal !== "string") continue;
+      const matched = matchModelChoice(curVal, choices);
+      if (matched && matched !== curVal) {
+        n.inputs[rule.field] = matched;
+        adjusted += 1;
+      }
+    }
+  }
+  return adjusted;
+}

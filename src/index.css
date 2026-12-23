@@ -58,6 +58,27 @@
   background: rgba(255, 255, 255, 0.2);
 }
 
+@keyframes mv-drop-icon-bounce {
+  0%, 100% {
+    transform: translateY(0) rotate(-12deg);
+  }
+  45% {
+    transform: translateY(-4px) rotate(-8deg);
+  }
+  75% {
+    transform: translateY(-1px) rotate(-13deg);
+  }
+}
+
+.mv-drop-hint-icon {
+  transform: rotate(-12deg);
+  transition: color 200ms ease, opacity 200ms ease;
+}
+
+.mv-drop-hint-group:hover .mv-drop-hint-icon {
+  animation: mv-drop-icon-bounce 0.85s ease-in-out infinite;
+}
+
 html[data-theme="light"] ::-webkit-scrollbar-thumb {
   background: rgba(24, 24, 27, 0.16);
 }

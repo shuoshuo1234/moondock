@@ -22,7 +22,7 @@ import {
   toggleResourcePack,
   type PackSummary,
 } from "./lib/packsService";
-import { EnginesPage } from "./pages/EnginesPage";
+import { EnginesPage, type EngineGroupTab } from "./pages/EnginesPage";
 import { RecommendationsPage } from "./pages/RecommendationsPage";
 import { ConsolePage, type LogEntry } from "./pages/ConsolePage";
 import { GuideModal } from "./components/GuideModal";
@@ -89,6 +89,7 @@ import {
 } from "./lib/themeStore";
 import {
   detectRunningComfyRoot,
+  getLauncherIcon,
   launchComfyLauncher,
   pickComfyLauncher,
   resolveComfyLauncher,
@@ -185,7 +186,10 @@ export function App() {
       return "";
     }
   });
+  const [comfyLauncherIcon, setComfyLauncherIcon] = useState<string>("");
   const [launchingComfy, setLaunchingComfy] = useState(false);
+  const [stoppingTts, setStoppingTts] = useState(false);
+  const [logPopoutMode, setLogPopoutMode] = useState(false);
   const comfyAutoDetectDoneRef = useRef<string>("");
 
   const handleComfyRootDirChange = useCallback((nextDir: string) => {
@@ -240,6 +244,8 @@ export function App() {
   const [packsDir, setPacksDir] = useState<string>("");
   const [packsLoading, setPacksLoading] = useState<boolean>(false);
   const [packUpdateCount, setPackUpdateCount] = useState<number>(0);
+  const [packCategoryUpdates, setPackCategoryUpdates] = useState<Record<string, number>>({});
+  const [enginesTab, setEnginesTab] = useState<EngineGroupTab>("comfyui");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(1);
 
@@ -510,6 +516,7 @@ export function App() {
       try {
         const info = await resolveComfyLauncher(rawPath);
         handleComfyLauncherPathChange(info.launcher_path);
+        setComfyLauncherIcon(info.icon_data_url || "");
         if (info.detected_comfy_root && !comfyRootDir.trim()) {
           handleComfyRootDirChange(info.detected_comfy_root);
           appendLog(
@@ -542,6 +549,7 @@ export function App() {
       const info = await pickComfyLauncher();
       if (!info) return;
       handleComfyLauncherPathChange(info.launcher_path);
+      setComfyLauncherIcon(info.icon_data_url || "");
       if (info.detected_comfy_root && !comfyRootDir.trim()) {
         handleComfyRootDirChange(info.detected_comfy_root);
         appendLog(
@@ -569,8 +577,28 @@ export function App() {
 
   const handleClearComfyLauncher = useCallback(() => {
     handleComfyLauncherPathChange("");
+    setComfyLauncherIcon("");
     pushToast("info", "已清除 ComfyUI 启动器绑定");
   }, [handleComfyLauncherPathChange, pushToast]);
+
+  useEffect(() => {
+    const clean = comfyLauncherPath.trim();
+    if (!clean) {
+      setComfyLauncherIcon("");
+      return;
+    }
+    let cancelled = false;
+    void getLauncherIcon(clean)
+      .then((icon) => {
+        if (!cancelled) setComfyLauncherIcon(icon || "");
+      })
+      .catch(() => {
+        if (!cancelled) setComfyLauncherIcon("");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [comfyLauncherPath]);
 
   const handleLaunchComfy = useCallback(async () => {
     if (launchingComfy) return;
@@ -1655,10 +1683,9 @@ export function App() {
   }, []);
 
   const handleStopTts = async () => {
-    if (busyOpRef.current || ttsState === "starting") return;
+    if (stoppingTts) return;
     setServiceError("");
-    busyOpRef.current = true;
-    setTtsState("starting");
+    setStoppingTts(true);
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const status = await invoke<ServiceStatusResult>("stop_voice_service");
@@ -1666,6 +1693,7 @@ export function App() {
       setTtsState(
         status.backend_running && status.sidecar_running ? "running" : "stopped"
       );
+      pushToast("info", "已终止并停止月坞服务");
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setServiceError(`停止服务失败：${msg}`);
@@ -1673,6 +1701,7 @@ export function App() {
       setTtsState("stopped");
     } finally {
       busyOpRef.current = false;
+      setStoppingTts(false);
     }
   };
 
@@ -1720,8 +1749,13 @@ export function App() {
         .catch(() => {});
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setServiceError(msg);
-      appendLog("tts", "error", `启动语音服务失败: ${msg}`);
+      if (msg.includes("已手动终止")) {
+        setServiceError("");
+        appendLog("tts", "info", "已手动终止启动月坞服务");
+      } else {
+        setServiceError(msg);
+        appendLog("tts", "error", `启动语音服务失败: ${msg}`);
+      }
       setTtsState("stopped");
     } finally {
       busyOpRef.current = false;
@@ -2017,6 +2051,68 @@ export function App() {
     setActiveTab("settings");
   };
 
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    void (async () => {
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        const stop = await listen("moondock-exit-log-popout", () => {
+          setLogPopoutMode(false);
+        });
+        if (disposed) stop();
+        else unlisten = stop;
+      } catch {
+        // ignore in browser preview
+      }
+    })();
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const handleEnterLogPopout = useCallback(async () => {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("enter_log_popout");
+    } catch {
+      // 浏览器预览下直接切换视图
+    }
+    setLogPopoutMode(true);
+  }, []);
+
+  const handleRestoreFromLogPopout = useCallback(async () => {
+    setLogPopoutMode(false);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("exit_log_popout");
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleCloseLogPopout = useCallback(async () => {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("hide_log_popout_to_tray");
+    } catch {
+      setLogPopoutMode(false);
+    }
+  }, []);
+
+  if (logPopoutMode) {
+    return (
+      <ConsolePage
+        logs={logs}
+        onClearLogs={() => setLogs([])}
+        popoutMode
+        onRestoreFromPopout={() => void handleRestoreFromLogPopout()}
+        onClosePopout={() => void handleCloseLogPopout()}
+      />
+    );
+  }
+
   return (
     <div className="h-screen w-screen relative bg-[#09090B] text-[#FAFAFA] overflow-hidden">
       <div
@@ -2073,13 +2169,23 @@ export function App() {
                   firewallAllowed={firewallAllowed}
                   onToggleTts={() => void handleToggleTts()}
                   onStopTts={() => void handleStopTts()}
+                  stoppingTts={stoppingTts}
                   onNavigate={setActiveTab}
+                  onNavigateEngines={(subTab) => {
+                    setEnginesTab(subTab);
+                    setActiveTab("engines");
+                  }}
                   packCount={visiblePacks.length}
                   voiceCount={voices.length}
+                  sceneAudioCount={sceneAudios.length}
+                  galleryCount={galleryItems.length}
+                  packCategoryUpdates={packCategoryUpdates}
                   comfyConnected={comfyConnected}
                   comfyLauncherPath={comfyLauncherPath}
+                  comfyLauncherIcon={comfyLauncherIcon}
                   launchingComfy={launchingComfy}
                   onLaunchComfy={() => void handleLaunchComfy()}
+                  onPickComfyLauncher={() => void handlePickComfyLauncher()}
                   engineReady={
                     detectedRoot
                       ? detectedRoot.has_backend && detectedRoot.has_sidecar
@@ -2171,12 +2277,15 @@ export function App() {
                     notifySidecarReloadPacks();
                   }}
                   onPackUpdateCountChange={setPackUpdateCount}
+                  onPackCategoryUpdatesChange={setPackCategoryUpdates}
                   onToast={pushToast}
                   onAppendLog={appendLog}
                 />
               )}
               {activeTab === "engines" && (
                 <EnginesPage
+                  activeGroup={enginesTab}
+                  onActiveGroupChange={setEnginesTab}
                   comfyUrl={comfyUrl}
                   onComfyUrlChange={handleComfyUrlChange}
                   comfyRootDir={comfyRootDir}
@@ -2184,6 +2293,7 @@ export function App() {
                   comfyConnected={comfyConnected}
                   onComfyConnectedChange={setComfyConnected}
                   comfyLauncherPath={comfyLauncherPath}
+                  comfyLauncherIcon={comfyLauncherIcon}
                   launchingComfy={launchingComfy}
                   onPickComfyLauncher={() => void handlePickComfyLauncher()}
                   onClearComfyLauncher={handleClearComfyLauncher}
@@ -2221,11 +2331,15 @@ export function App() {
                 />
               )}
               {activeTab === "console" && (
-                <ConsolePage logs={logs} onClearLogs={() => setLogs([])} />
+                <ConsolePage
+                  logs={logs}
+                  onClearLogs={() => setLogs([])}
+                  onEnterPopout={() => void handleEnterLogPopout()}
+                />
               )}
               {activeTab === "support" && (
                 <SupportPage
-                  appVersion={updaterState?.shell_version || "0.1.6"}
+                  appVersion={updaterState?.shell_version || "0.1.7"}
                   backendRunning={serviceStatus.backend_running}
                   sidecarRunning={serviceStatus.sidecar_running}
                   comfyConnected={comfyConnected}
@@ -2286,12 +2400,15 @@ export function App() {
           ttsPort={SIDECAR_PORT}
           comfyConnected={comfyConnected}
           comfyLauncherConfigured={Boolean(comfyLauncherPath.trim())}
-          appVersion={updaterState?.shell_version || "0.1.6"}
+          appVersion={updaterState?.shell_version || "0.1.7"}
           updateBadge={updateBadge}
           updateStatusLabel={updateStatusLabel}
           checkingUpdates={updateBusy === "checking"}
           quickHint={statusQuickHint}
-          onNavigate={setActiveTab}
+          onNavigate={(tab) => {
+            if (tab === "engines") setEnginesTab("comfyui");
+            setActiveTab(tab);
+          }}
           onQuickCheckUpdates={() => void handleCheckUpdates({ fromStatusBar: true })}
           onOpenUpdates={handleOpenUpdates}
           onOpenUpdateSettings={handleOpenUpdateSettings}

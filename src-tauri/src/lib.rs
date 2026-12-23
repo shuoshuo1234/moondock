@@ -441,6 +441,11 @@ pub(crate) fn spawn_and_wait_backend(app: &AppHandle, root: &Path) -> Result<(),
 
     let deadline = Instant::now() + Duration::from_secs(120);
     while Instant::now() < deadline {
+        if START_CANCELLED.load(Ordering::SeqCst) {
+            stop_managed_backend();
+            emit_service_log(app, "info", "已手动终止语音推理后端启动");
+            return Err("已手动终止启动".to_string());
+        }
         if http_health_ok(BACKEND_PORT, 700) {
             emit_service_log(app, "info", "语音推理后端 (:7870) 健康检查通过，已就绪");
             return Ok(());
@@ -522,6 +527,11 @@ pub(crate) fn spawn_and_wait_sidecar(app: &AppHandle, root: &Path, lan_mode: boo
 
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
+        if START_CANCELLED.load(Ordering::SeqCst) {
+            stop_managed_sidecar();
+            emit_service_log(app, "info", "已手动终止侧车网关启动");
+            return Err("已手动终止启动".to_string());
+        }
         if http_health_ok(SIDECAR_PORT, 600) {
             emit_service_log(app, "info", "侧车网关 (:7881) 健康检查通过，服务已完全就绪");
             return Ok(());
@@ -657,6 +667,7 @@ async fn start_voice_service(
     auto_firewall: Option<bool>,
 ) -> Result<ServiceStatusResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        START_CANCELLED.store(false, Ordering::SeqCst);
         let root = PathBuf::from(root_dir.trim());
         if !root.is_dir() {
             return Err(format!("MoonVoice 根目录不存在: {}", root.display()));
@@ -670,7 +681,14 @@ async fn start_voice_service(
                 );
             }
         }
+        if START_CANCELLED.load(Ordering::SeqCst) {
+            return Err("已手动终止启动".to_string());
+        }
         spawn_and_wait_backend(&app, &root)?;
+        if START_CANCELLED.load(Ordering::SeqCst) {
+            stop_managed_backend();
+            return Err("已手动终止启动".to_string());
+        }
         spawn_and_wait_sidecar(&app, &root, lan_mode)?;
         Ok(probe_service_status())
     })
@@ -680,6 +698,7 @@ async fn start_voice_service(
 
 #[tauri::command]
 async fn stop_voice_service(app: AppHandle) -> Result<ServiceStatusResult, String> {
+    START_CANCELLED.store(true, Ordering::SeqCst);
     tauri::async_runtime::spawn_blocking(move || {
         emit_service_log(&app, "info", "正在停止侧车网关 (:7881) 与语音推理后端 (:7870)...");
         stop_managed_sidecar();
@@ -1256,13 +1275,110 @@ fn detect_default_voice_root(saved_root: Option<String>) -> DetectedRootResult {
 
 static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(true);
 static QUITTING: AtomicBool = AtomicBool::new(false);
+static START_CANCELLED: AtomicBool = AtomicBool::new(false);
+static LOG_POPOUT_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Clone)]
+struct SavedWindowGeom {
+    maximized: bool,
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+}
+
+static SAVED_WINDOW_GEOM: OnceLock<Mutex<Option<SavedWindowGeom>>> = OnceLock::new();
+
+fn saved_window_geom() -> &'static Mutex<Option<SavedWindowGeom>> {
+    SAVED_WINDOW_GEOM.get_or_init(|| Mutex::new(None))
+}
+
+fn restore_window_from_log_popout_sync(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize::new(920.0, 600.0))));
+        let saved = saved_window_geom().lock().ok().and_then(|mut g| g.take());
+        if let Some(geom) = saved {
+            if geom.maximized {
+                let _ = win.maximize();
+            } else {
+                let _ = win.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(
+                    geom.width,
+                    geom.height,
+                )));
+                let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+                    geom.x,
+                    geom.y,
+                )));
+            }
+        } else {
+            let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(1080.0, 700.0)));
+            let _ = win.center();
+        }
+    }
+    LOG_POPOUT_ACTIVE.store(false, Ordering::SeqCst);
+}
 
 fn show_main_window(app: &AppHandle) {
+    if LOG_POPOUT_ACTIVE.load(Ordering::SeqCst) {
+        restore_window_from_log_popout_sync(app);
+        let _ = app.emit("moondock-exit-log-popout", ());
+    }
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
     }
+}
+
+#[tauri::command]
+fn enter_log_popout(app: AppHandle) -> Result<(), String> {
+    let Some(win) = app.get_webview_window("main") else {
+        return Err("未找到主窗口".to_string());
+    };
+    if !LOG_POPOUT_ACTIVE.load(Ordering::SeqCst) {
+        let maximized = win.is_maximized().unwrap_or(false);
+        if maximized {
+            let _ = win.unmaximize();
+        }
+        let size = win
+            .inner_size()
+            .unwrap_or(tauri::PhysicalSize::new(1080, 700));
+        let pos = win
+            .outer_position()
+            .unwrap_or(tauri::PhysicalPosition::new(120, 120));
+        if let Ok(mut guard) = saved_window_geom().lock() {
+            *guard = Some(SavedWindowGeom {
+                maximized,
+                width: size.width,
+                height: size.height,
+                x: pos.x,
+                y: pos.y,
+            });
+        }
+    }
+    let _ = win.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize::new(520.0, 300.0))));
+    let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(740.0, 420.0)));
+    LOG_POPOUT_ACTIVE.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+fn exit_log_popout(app: AppHandle) -> Result<(), String> {
+    restore_window_from_log_popout_sync(&app);
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn hide_log_popout_to_tray(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.hide();
+    }
+    Ok(())
 }
 
 fn hide_main_window(app: &AppHandle) {
@@ -1367,6 +1483,9 @@ pub fn run() {
             detect_default_voice_root,
             set_close_to_tray,
             get_close_to_tray,
+            enter_log_popout,
+            exit_log_popout,
+            hide_log_popout_to_tray,
             quit_app,
             scan_voice_models,
             select_voice_model,
@@ -1395,6 +1514,8 @@ pub fn run() {
             comfy_plugins::pick_comfy_launcher,
             comfy_plugins::resolve_comfy_launcher,
             comfy_plugins::launch_comfy_launcher,
+            comfy_plugins::get_launcher_icon,
+            comfy_plugins::fetch_comfy_model_lists,
             packs::list_resource_packs,
             packs::toggle_resource_pack,
             packs::delete_resource_pack,

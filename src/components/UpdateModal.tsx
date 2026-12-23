@@ -48,7 +48,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 
   const busy = updateBusy !== "idle";
   const pending = updaterState?.state.pending_update ?? null;
-  const shellVersion = updaterState?.shell_version ?? updateCheck?.shell_current ?? "0.1.6";
+  const shellVersion = updaterState?.shell_version ?? updateCheck?.shell_current ?? "0.1.7";
 
   const sidecarDiffs = (updateCheck?.diffs ?? []).filter((d) => d.layer === "sidecar");
   const runtimeDiffs = (updateCheck?.diffs ?? []).filter((d) => d.layer === "runtime");

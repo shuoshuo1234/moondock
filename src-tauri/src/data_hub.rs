@@ -168,6 +168,42 @@ fn validate_rel_path(raw: &str) -> Result<String, String> {
 }
 
 fn resolve_safe_data_file(root: &Path, zone: &str, rel: &str) -> Result<PathBuf, String> {
+    let raw_norm = rel.trim().replace('\\', "/");
+    if zone == "voices" {
+        if let Some(rest) = raw_norm.strip_prefix("pack:") {
+            let (pid, inner_rel) = rest
+                .split_once('/')
+                .ok_or_else(|| "无效的资源包音色路径".to_string())?;
+            if pid.is_empty()
+                || pid.contains("..")
+                || pid.contains('/')
+                || pid.contains('\\')
+                || pid.contains(':')
+            {
+                return Err("非法的资源包标识".to_string());
+            }
+            let clean_inner = validate_rel_path(inner_rel)?;
+            let pack_root = root.join("data").join("packs").join(pid);
+            for sub in ["assets/voices", "voices"] {
+                let base_dir = pack_root.join(sub);
+                if !base_dir.is_dir() {
+                    continue;
+                }
+                let mut cand = base_dir.clone();
+                for seg in clean_inner.split('/') {
+                    cand.push(seg);
+                }
+                if let (Ok(base_canon), Ok(target_canon)) =
+                    (base_dir.canonicalize(), cand.canonicalize())
+                {
+                    if target_canon.starts_with(&base_canon) && target_canon.is_file() {
+                        return Ok(target_canon);
+                    }
+                }
+            }
+            return Err(format!("资源包音色文件不存在: {}", raw_norm));
+        }
+    }
     let zone_dir = match zone {
         "portrait_library" => root.join("data").join("portrait_library"),
         "voices" => root.join("data").join("voices"),
@@ -453,7 +489,7 @@ pub fn load_local_gallery(root_dir: String) -> LocalGalleryResponse {
     let root = PathBuf::from(root_dir.trim());
     let lib_dir = root.join("data").join("portrait_library");
     let hotplug = collect_pack_hotplug_state(&root);
-    if !lib_dir.is_dir() {
+    if !lib_dir.is_dir() && hotplug.enabled_pack_portraits.is_empty() {
         return LocalGalleryResponse {
             data_dir: lib_dir.to_string_lossy().to_string(),
             exists: false,
@@ -463,28 +499,12 @@ pub fn load_local_gallery(root_dir: String) -> LocalGalleryResponse {
         };
     }
 
-    let mut folder_entries: Vec<PathBuf> = fs::read_dir(&lib_dir)
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    folder_entries.sort();
+    let mut folder_char_map: std::collections::BTreeMap<String, Vec<(String, PathBuf)>> =
+        std::collections::BTreeMap::new();
+    let mut seen_portrait_keys: HashSet<String> = HashSet::new();
 
-    let mut folders = Vec::new();
-    let mut items = Vec::new();
-
-    for fdir in folder_entries {
-        let fname = match fdir.file_name().and_then(|n| n.to_str()) {
-            Some(n) => n.to_string(),
-            None => continue,
-        };
-        let mut folder_is_bgm = matches!(fname.as_str(), "Bangumi采集" | "番薯采集");
-        let mut count = 0usize;
-
-        let mut char_dirs: Vec<PathBuf> = fs::read_dir(&fdir)
+    if lib_dir.is_dir() {
+        let mut folder_entries: Vec<PathBuf> = fs::read_dir(&lib_dir)
             .ok()
             .into_iter()
             .flatten()
@@ -492,9 +512,56 @@ pub fn load_local_gallery(root_dir: String) -> LocalGalleryResponse {
             .map(|e| e.path())
             .filter(|p| p.is_dir())
             .collect();
-        char_dirs.sort();
+        folder_entries.sort();
 
-        for cdir in char_dirs {
+        for fdir in folder_entries {
+            let Some(fname) = fdir.file_name().and_then(|n| n.to_str()).map(|s| s.to_string()) else {
+                continue;
+            };
+            let entry = folder_char_map.entry(fname.clone()).or_default();
+            let mut char_dirs: Vec<PathBuf> = fs::read_dir(&fdir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            char_dirs.sort();
+            for cdir in char_dirs {
+                let Some(ckey) = cdir.file_name().and_then(|n| n.to_str()).map(|s| s.to_string()) else {
+                    continue;
+                };
+                let full_key = format!("{}/{}", fname, ckey);
+                if hotplug.disabled_portrait_keys.contains(&full_key) {
+                    continue;
+                }
+                if seen_portrait_keys.insert(full_key) {
+                    entry.push((ckey, cdir));
+                }
+            }
+        }
+    }
+
+    // 合并所有已启用立绘包中的角色（热插拔，无基础 portrait_library 目录也能独立加载）
+    for (fname, ckey, cdir) in hotplug.enabled_pack_portraits {
+        let full_key = format!("{}/{}", fname, ckey);
+        if seen_portrait_keys.insert(full_key) {
+            folder_char_map
+                .entry(fname)
+                .or_default()
+                .push((ckey, cdir));
+        }
+    }
+
+    let mut folders = Vec::new();
+    let mut items = Vec::new();
+
+    for (fname, char_list) in folder_char_map {
+        let mut folder_is_bgm = matches!(fname.as_str(), "Bangumi采集" | "番薯采集");
+        let mut count = 0usize;
+
+        for (ckey, cdir) in char_list {
             let mf = cdir.join("meta.json");
             if !mf.is_file() {
                 continue;
@@ -505,15 +572,6 @@ pub fn load_local_gallery(root_dir: String) -> LocalGalleryResponse {
             let Ok(meta) = serde_json::from_str::<serde_json::Value>(&text) else {
                 continue;
             };
-            let ckey = match cdir.file_name().and_then(|n| n.to_str()) {
-                Some(n) => n.to_string(),
-                None => continue,
-            };
-            // 热插拔：若该角色立绘归属于已停用的立绘包，则在图坊中隐藏
-            let full_key = format!("{}/{}", fname, ckey);
-            if hotplug.disabled_portrait_keys.contains(&full_key) {
-                continue;
-            }
 
             let char_name = meta
                 .get("char_name")
@@ -991,7 +1049,7 @@ pub fn load_local_voices(root_dir: String) -> LocalVoicesResponse {
     let tags: Vec<String> = VOICE_TAGS.iter().map(|s| s.to_string()).collect();
     let hotplug = collect_pack_hotplug_state(&root);
 
-    if !voices_dir.is_dir() {
+    if !voices_dir.is_dir() && hotplug.enabled_pack_voices.is_empty() {
         return LocalVoicesResponse {
             data_dir: voices_dir.to_string_lossy().to_string(),
             exists: false,
@@ -1004,38 +1062,40 @@ pub fn load_local_voices(root_dir: String) -> LocalVoicesResponse {
 
     let mut wav_files: Vec<(String, PathBuf, PathBuf)> = Vec::new();
     let mut seen_rels: HashSet<String> = HashSet::new();
-    if let Ok(entries) = fs::read_dir(&voices_dir) {
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_file()
-                && p.extension()
-                    .and_then(|x| x.to_str())
-                    .map(|s| s.eq_ignore_ascii_case("wav"))
-                    .unwrap_or(false)
-            {
-                if let Ok(r) = p.strip_prefix(&voices_dir) {
-                    let rel = r.to_string_lossy().replace('\\', "/");
-                    if !hotplug.disabled_voice_rels.contains(&rel) && seen_rels.insert(rel.clone()) {
-                        wav_files.push((rel, voices_dir.clone(), p));
+    if voices_dir.is_dir() {
+        if let Ok(entries) = fs::read_dir(&voices_dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_file()
+                    && p.extension()
+                        .and_then(|x| x.to_str())
+                        .map(|s| s.eq_ignore_ascii_case("wav"))
+                        .unwrap_or(false)
+                {
+                    if let Ok(r) = p.strip_prefix(&voices_dir) {
+                        let rel = r.to_string_lossy().replace('\\', "/");
+                        if !hotplug.disabled_voice_rels.contains(&rel) && seen_rels.insert(rel.clone()) {
+                            wav_files.push((rel, voices_dir.clone(), p));
+                        }
                     }
-                }
-            } else if p.is_dir() {
-                if let Ok(sub_entries) = fs::read_dir(&p) {
-                    for se in sub_entries.flatten() {
-                        let sp = se.path();
-                        if sp.is_file()
-                            && sp
-                                .extension()
-                                .and_then(|x| x.to_str())
-                                .map(|s| s.eq_ignore_ascii_case("wav"))
-                                .unwrap_or(false)
-                        {
-                            if let Ok(r) = sp.strip_prefix(&voices_dir) {
-                                let rel = r.to_string_lossy().replace('\\', "/");
-                                if !hotplug.disabled_voice_rels.contains(&rel)
-                                    && seen_rels.insert(rel.clone())
-                                {
-                                    wav_files.push((rel, voices_dir.clone(), sp));
+                } else if p.is_dir() {
+                    if let Ok(sub_entries) = fs::read_dir(&p) {
+                        for se in sub_entries.flatten() {
+                            let sp = se.path();
+                            if sp.is_file()
+                                && sp
+                                    .extension()
+                                    .and_then(|x| x.to_str())
+                                    .map(|s| s.eq_ignore_ascii_case("wav"))
+                                    .unwrap_or(false)
+                            {
+                                if let Ok(r) = sp.strip_prefix(&voices_dir) {
+                                    let rel = r.to_string_lossy().replace('\\', "/");
+                                    if !hotplug.disabled_voice_rels.contains(&rel)
+                                        && seen_rels.insert(rel.clone())
+                                    {
+                                        wav_files.push((rel, voices_dir.clone(), sp));
+                                    }
                                 }
                             }
                         }

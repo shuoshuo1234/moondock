@@ -64,7 +64,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   ttsPort,
   comfyConnected,
   comfyLauncherConfigured = false,
-  appVersion = "0.1.6",
+  appVersion = "0.1.7",
   updateBadge = null,
   updateStatusLabel = "",
   checkingUpdates = false,

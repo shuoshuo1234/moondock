@@ -82,6 +82,7 @@ interface PacksPageProps {
   onOpenSupport: () => void;
   onPackUpdated: () => void;
   onPackUpdateCountChange?: (count: number) => void;
+  onPackCategoryUpdatesChange?: (counts: Record<string, number>) => void;
   onToast?: (tone: ToastTone, text: string) => void;
   onAppendLog?: (
     source: "tts" | "comfy" | "unpack",
@@ -141,6 +142,7 @@ export const PacksPage: React.FC<PacksPageProps> = ({
   onOpenSupport,
   onPackUpdated,
   onPackUpdateCountChange,
+  onPackCategoryUpdatesChange,
   onToast,
   onAppendLog,
 }) => {
@@ -347,6 +349,34 @@ export const PacksPage: React.FC<PacksPageProps> = ({
     }
   };
 
+  const computeCategoryUpdates = (
+    map: Record<string, PackUpdateCheckItem>
+  ): Record<string, number> => {
+    const out: Record<string, number> = {};
+    const bump = (key: string) => {
+      out[key] = (out[key] || 0) + 1;
+    };
+    for (const item of Object.values(map)) {
+      if (!item.has_update) continue;
+      const pack = packs.find((p) => p.pack_id === item.pack_id);
+      if (!pack) continue;
+      if (
+        pack.category === "voice" ||
+        pack.category === "ambient" ||
+        pack.category === "character" ||
+        pack.category === "sticker"
+      ) {
+        bump(pack.category);
+      } else {
+        if ((pack.counts?.voices ?? 0) > 0) bump("voice");
+        if ((pack.counts?.ambient ?? 0) > 0) bump("ambient");
+        if ((pack.counts?.portraits ?? 0) > 0) bump("character");
+        if ((pack.counts?.stickers ?? 0) > 0) bump("sticker");
+      }
+    }
+    return out;
+  };
+
   const handleCheckAllPackUpdates = async () => {
     if (checkingUpdates) return;
     setCheckingUpdates(true);
@@ -367,6 +397,7 @@ export const PacksPage: React.FC<PacksPageProps> = ({
       }
       setUpdateMap(map);
       onPackUpdateCountChange?.(availCount);
+      onPackCategoryUpdatesChange?.(computeCategoryUpdates(map));
       if (list.length === 0) {
         notify("info", "当前没有已开启在线更新源的资源包");
       } else if (availCount > 0) {
@@ -403,6 +434,7 @@ export const PacksPage: React.FC<PacksPageProps> = ({
         delete next[pack.pack_id];
         const remaining = Object.values(next).filter((x) => x.has_update).length;
         onPackUpdateCountChange?.(remaining);
+        onPackCategoryUpdatesChange?.(computeCategoryUpdates(next));
         return next;
       });
       onAppendLog?.("unpack", "info", `[更新] ${pack.name} -> ${res.version}`);

@@ -37,12 +37,20 @@ export interface ManifestLayer {
   files: ManifestFileEntry[];
 }
 
+export interface ChangelogEntry {
+  version: string;
+  date?: string;
+  summary?: string;
+  notes: string;
+}
+
 export interface UpdateManifest {
   schema_version: number;
   generated_at?: string | null;
   repo?: string | null;
   channel?: string | null;
   release_notes?: string | null;
+  changelog?: ChangelogEntry[];
   shell?: ManifestShellInfo | null;
   layers: {
     sidecar?: ManifestLayer | null;

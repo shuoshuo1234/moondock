@@ -134,9 +134,11 @@ async function main() {
     ? String(args["runtime-only"]).split(",")
     : null;
 
-  const sidecarFiles = await buildLayerEntries(rootDir, "sidecar", repo, tag, sidecarOnly);
+  const sidecarTag = args["sidecar-tag"] || tag;
+  const runtimeTag = args["runtime-tag"] || tag;
+  const sidecarFiles = await buildLayerEntries(rootDir, "sidecar", repo, sidecarTag, sidecarOnly);
   const runtimeFiles = includeRuntime || runtimeOnly
-    ? await buildLayerEntries(rootDir, path.join("backend", "runtime"), repo, tag, runtimeOnly)
+    ? await buildLayerEntries(rootDir, path.join("backend", "runtime"), repo, runtimeTag, runtimeOnly)
     : [];
 
   const shellExePath = args["shell-exe"] || "";
@@ -147,12 +149,27 @@ async function main() {
     shellSha256 = await sha256File(shellExePath);
   }
 
+  const changelogPath =
+    args.changelog || path.resolve(process.cwd(), "ecosystem", "changelog.json");
+  let changelog = [];
+  if (changelogPath && fs.existsSync(changelogPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(changelogPath, "utf8"));
+      if (Array.isArray(parsed)) {
+        changelog = parsed.slice(0, 15);
+      }
+    } catch (err) {
+      console.warn(`Warning: failed to parse changelog ${changelogPath}: ${err.message}`);
+    }
+  }
+
   const manifest = {
     schema_version: 1,
     generated_at: new Date().toISOString(),
     repo,
     channel: args.channel || "stable",
     release_notes: args.notes || "",
+    ...(changelog.length > 0 ? { changelog } : {}),
     shell: {
       version: args["shell-version"] || "0.1.0",
       min_supported: args["min-shell"] || "0.1.0",

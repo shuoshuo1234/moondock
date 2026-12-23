@@ -37,33 +37,12 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       ? "当前：亮色（点击切为暗色）"
       : "当前：跟随系统（点击切换暗色/亮色）";
 
-  const handleHeaderMouseDown = (e: React.MouseEvent<HTMLElement>) => {
-    if (e.button !== 0) return;
-    const target = e.target as HTMLElement | null;
-    if (target?.closest("button, input, select, textarea, a, [data-no-drag='true']")) {
-      return;
-    }
-    if (e.detail === 2) {
-      void runWindowAction("maximize");
-      return;
-    }
-    try {
-      void getCurrentWindow().startDragging();
-    } catch {
-      // 浏览器预览模式忽略
-    }
-  };
-
   return (
     <header
       data-tauri-drag-region
-      onMouseDown={handleHeaderMouseDown}
       className="h-[38px] shrink-0 flex items-center justify-between px-3 bg-[#0D0D0F] border-b border-white/[0.06] select-none cursor-default"
     >
-      <div
-        data-tauri-drag-region
-        className="flex items-center gap-2.5 pl-1 pointer-events-none"
-      >
+      <div className="flex items-center gap-2.5 pl-1 pointer-events-none">
         <MoonDockMark size={18} status={markStatus} className="text-zinc-100" />
         <span className="text-[13px] font-medium tracking-tight text-zinc-100">
           MoonDock
@@ -72,7 +51,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         <span className="text-[12px] text-zinc-400">月坞</span>
       </div>
 
-      <div data-no-drag="true" className="flex items-center gap-2">
+      {/* 中间显式拖拽区，避免与 JS startDragging 双重触发冲突 */}
+      <div data-tauri-drag-region className="flex-1 h-full" />
+
+      <div className="flex items-center gap-2">
         {onOpenGuide && (
           <button
             type="button"

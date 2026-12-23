@@ -223,6 +223,17 @@ pub struct ManifestLayers {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangelogEntry {
+    pub version: String,
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateManifest {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
@@ -234,6 +245,8 @@ pub struct UpdateManifest {
     pub channel: Option<String>,
     #[serde(default)]
     pub release_notes: Option<String>,
+    #[serde(default)]
+    pub changelog: Vec<ChangelogEntry>,
     #[serde(default)]
     pub shell: Option<ManifestShellInfo>,
     #[serde(default)]

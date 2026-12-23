@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowUpCircle,
   Download,
@@ -9,13 +9,32 @@ import {
   Cpu,
   Monitor,
   Server,
+  ChevronDown,
 } from "lucide-react";
 import { formatBytes } from "../lib/voiceService";
 import type {
+  ChangelogEntry,
   UpdateCheckResult,
   UpdateProgressEvent,
   UpdaterStateResponse,
 } from "../lib/updaterService";
+
+function parseSemverTuple(v?: string | null): [number, number, number] {
+  const clean = String(v || "")
+    .trim()
+    .replace(/^v/i, "")
+    .split("-")[0];
+  const parts = clean.split(".").map((n) => parseInt(n, 10) || 0);
+  return [parts[0] || 0, parts[1] || 0, parts[2] || 0];
+}
+
+function compareSemver(a?: string | null, b?: string | null): number {
+  const [a1, a2, a3] = parseSemverTuple(a);
+  const [b1, b2, b3] = parseSemverTuple(b);
+  if (a1 !== b1) return a1 - b1;
+  if (a2 !== b2) return a2 - b2;
+  return a3 - b3;
+}
 
 interface UpdateModalProps {
   open: boolean;
@@ -44,11 +63,32 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   onConfirmUpgrade,
   onClose,
 }) => {
-  if (!open) return null;
-
   const busy = updateBusy !== "idle";
   const pending = updaterState?.state.pending_update ?? null;
-  const shellVersion = updaterState?.shell_version ?? updateCheck?.shell_current ?? "0.1.8";
+  const shellVersion = updaterState?.shell_version ?? updateCheck?.shell_current ?? "0.1.9";
+  const shellLatest = updateCheck?.shell_latest ?? updateCheck?.manifest?.shell?.version ?? null;
+
+  // 智能截取跨版本更新日志：相邻版本只展示当前最新；跨版本（2+ 个版本）则默认展开最新、折叠中间历史版本
+  const scopedChangelog = useMemo<ChangelogEntry[]>(() => {
+    const raw = updateCheck?.manifest?.changelog;
+    if (!Array.isArray(raw) || raw.length === 0) return [];
+    const filtered = raw.filter((entry) => {
+      if (!entry?.version) return false;
+      const gtCurrent = compareSemver(entry.version, shellVersion) > 0;
+      const lteLatest = !shellLatest || compareSemver(entry.version, shellLatest) <= 0;
+      return gtCurrent && lteLatest;
+    });
+    return filtered.sort((a, b) => compareSemver(b.version, a.version));
+  }, [updateCheck, shellVersion, shellLatest]);
+
+  const [expandedVersion, setExpandedVersion] = useState<string>("");
+
+  useEffect(() => {
+    if (!open) return;
+    setExpandedVersion(scopedChangelog[0]?.version || "");
+  }, [open, scopedChangelog]);
+
+  if (!open) return null;
 
   const sidecarDiffs = (updateCheck?.diffs ?? []).filter((d) => d.layer === "sidecar");
   const runtimeDiffs = (updateCheck?.diffs ?? []).filter((d) => d.layer === "runtime");
@@ -188,12 +228,68 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           ))}
         </div>
 
-        {/* 更新内容摘要 */}
-        {updateCheck?.release_notes && (
-          <div className="rounded-xl bg-white/[0.03] border border-white/[0.06] px-3.5 py-2.5 text-[11.5px] text-zinc-300 leading-relaxed max-h-28 overflow-y-auto">
-            {updateCheck.release_notes}
+        {/* 更新内容摘要（相邻版本直接单卡展示；跨版本升级自动以手风琴折叠展示中间版本） */}
+        {scopedChangelog.length > 1 ? (
+          <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+            {scopedChangelog.map((entry, idx) => {
+              const isLatest = idx === 0;
+              const isExpanded = expandedVersion === entry.version;
+              return (
+                <div
+                  key={entry.version}
+                  className="rounded-xl bg-white/[0.03] border border-white/[0.07] overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedVersion((prev) =>
+                        prev === entry.version ? "" : entry.version
+                      )
+                    }
+                    className="w-full px-3.5 py-2 flex items-center justify-between gap-2 text-left hover:bg-white/[0.03] transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono text-[11.5px] font-medium text-zinc-100 shrink-0">
+                        v{entry.version}
+                      </span>
+                      {isLatest && (
+                        <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 border border-emerald-400/30 text-[9.5px] text-emerald-300 shrink-0">
+                          最新
+                        </span>
+                      )}
+                      {entry.summary && !isExpanded && (
+                        <span className="text-[11px] text-zinc-400 truncate">
+                          {entry.summary}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {entry.date && (
+                        <span className="font-mono text-[10px] text-zinc-500">
+                          {entry.date.slice(5)}
+                        </span>
+                      )}
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 text-zinc-400 transition-transform ${
+                          isExpanded ? "rotate-180" : ""
+                        }`}
+                      />
+                    </div>
+                  </button>
+                  {isExpanded && (
+                    <div className="px-3.5 pb-2.5 pt-1 border-t border-white/[0.05] text-[11.5px] text-zinc-300 leading-relaxed whitespace-pre-line">
+                      {entry.notes}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
-        )}
+        ) : (scopedChangelog[0]?.notes || updateCheck?.release_notes) ? (
+          <div className="rounded-xl bg-white/[0.03] border border-white/[0.06] px-3.5 py-2.5 text-[11.5px] text-zinc-300 leading-relaxed max-h-36 overflow-y-auto whitespace-pre-line">
+            {scopedChangelog[0]?.notes || updateCheck?.release_notes}
+          </div>
+        ) : null}
 
         {/* 实时下载/升级进度 */}
         {busy && updateProgress && (

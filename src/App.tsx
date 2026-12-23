@@ -27,7 +27,17 @@ import { RecommendationsPage } from "./pages/RecommendationsPage";
 import { ConsolePage, type LogEntry } from "./pages/ConsolePage";
 import { GuideModal } from "./components/GuideModal";
 import { UpdateModal } from "./components/UpdateModal";
+import { FeatureMailboxModal } from "./components/FeatureMailboxModal";
 import { RelocationGuardModal } from "./components/RelocationGuardModal";
+import {
+  loadCachedAnnouncements,
+  loadMailboxReadIds,
+  loadMailboxSeenPopupIds,
+  saveMailboxReadIds,
+  saveMailboxSeenPopupIds,
+  syncAnnouncementsFromGithub,
+  type AnnouncementItem,
+} from "./lib/announcementsService";
 import { SettingsPage, type SettingsSection } from "./pages/SettingsPage";
 import { SupportPage } from "./pages/SupportPage";
 import { cn } from "./lib/utils";
@@ -338,6 +348,16 @@ export function App() {
   const [statusQuickHint, setStatusQuickHint] = useState<string>("");
   const statusHintTimerRef = useRef<number | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [mailboxOpen, setMailboxOpen] = useState(false);
+  const [mailboxItems, setMailboxItems] = useState<AnnouncementItem[]>(() =>
+    loadCachedAnnouncements().items
+  );
+  const [mailboxReadIds, setMailboxReadIds] = useState<string[]>(() =>
+    loadMailboxReadIds()
+  );
+  const [mailboxInitialId, setMailboxInitialId] = useState<string | null>(null);
+  const [mailboxSyncing, setMailboxSyncing] = useState(false);
+  const mailboxAutoPopupDoneRef = useRef(false);
   const [relocationInfo, setRelocationInfo] = useState<PortableRelocationInfo | null>(null);
   const [relocationBusy, setRelocationBusy] = useState(false);
   const [relocationError, setRelocationError] = useState("");
@@ -1998,7 +2018,121 @@ export function App() {
       : "idle";
 
   const isOverlayActive =
-    dropPhase !== "none" || updateModalOpen || Boolean(relocationInfo?.should_prompt);
+    dropPhase !== "none" ||
+    updateModalOpen ||
+    mailboxOpen ||
+    Boolean(relocationInfo?.should_prompt);
+
+  const mailboxUnreadCount = mailboxItems.filter(
+    (it) => !mailboxReadIds.includes(it.id)
+  ).length;
+
+  const handleMarkMailboxRead = useCallback((id: string) => {
+    setMailboxReadIds((prev) => {
+      if (prev.includes(id)) return prev;
+      const next = [...prev, id];
+      saveMailboxReadIds(next);
+      return next;
+    });
+  }, []);
+
+  const handleMarkAllMailboxRead = useCallback(() => {
+    const allIds = mailboxItems.map((it) => it.id);
+    setMailboxReadIds(allIds);
+    saveMailboxReadIds(allIds);
+  }, [mailboxItems]);
+
+  const mailboxGuardRef = useRef({
+    guideOpen: false,
+    updateModalOpen: false,
+    relocationPrompt: false,
+    updateConfig,
+  });
+  mailboxGuardRef.current = {
+    guideOpen,
+    updateModalOpen,
+    relocationPrompt: Boolean(relocationInfo?.should_prompt),
+    updateConfig,
+  };
+
+  const handleSyncMailbox = useCallback(async () => {
+    if (mailboxSyncing) return;
+    setMailboxSyncing(true);
+    try {
+      const cat = await syncAnnouncementsFromGithub({
+        mirrorPrefixes: updateConfig.mirror_prefixes,
+        allowDirectFallback: updateConfig.allow_direct_fallback,
+        proxyUrl: updateConfig.proxy_url || null,
+      });
+      setMailboxItems(cat.items);
+      pushToast("success", `已同步最新功能动态（共 ${cat.items.length} 条）`);
+    } catch {
+      pushToast("info", "暂未连接到远程清单，已保留本地缓存");
+    } finally {
+      setMailboxSyncing(false);
+    }
+  }, [mailboxSyncing, updateConfig, pushToast]);
+
+  // 启动时静默从 GitHub 同步新功能动态，并按「新用户首弹一次 / 后续上新再弹一次」规则触发自动弹窗
+  useEffect(() => {
+    let cancelled = false;
+    const triggerAutoPopupIfNeeded = (items: AnnouncementItem[]) => {
+      if (cancelled || mailboxAutoPopupDoneRef.current) return;
+      const guard = mailboxGuardRef.current;
+      if (guard.guideOpen || guard.updateModalOpen || guard.relocationPrompt) return;
+      if (items.length === 0) return;
+
+      const seenIds = loadMailboxSeenPopupIds();
+      const allIds = items.map((it) => it.id);
+
+      if (seenIds.length === 0) {
+        // 新用户首次使用：只弹一次
+        mailboxAutoPopupDoneRef.current = true;
+        saveMailboxSeenPopupIds(allIds);
+        setMailboxInitialId(null);
+        setMailboxOpen(true);
+        return;
+      }
+
+      const seenSet = new Set(seenIds);
+      const freshPopupItem = items.find((it) => it.popup && !seenSet.has(it.id));
+      if (freshPopupItem) {
+        // 后续在 GitHub 推出带 popup: true 的新功能时，再触发一次弹窗并聚焦该条目
+        mailboxAutoPopupDoneRef.current = true;
+        saveMailboxSeenPopupIds([...seenIds, ...allIds]);
+        setMailboxInitialId(freshPopupItem.id);
+        setMailboxOpen(true);
+      } else {
+        mailboxAutoPopupDoneRef.current = true;
+      }
+    };
+
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        let latestItems = loadCachedAnnouncements().items;
+        try {
+          const cfg = mailboxGuardRef.current.updateConfig;
+          const cat = await syncAnnouncementsFromGithub({
+            mirrorPrefixes: cfg.mirror_prefixes,
+            allowDirectFallback: cfg.allow_direct_fallback,
+            proxyUrl: cfg.proxy_url || null,
+          });
+          if (!cancelled && cat.items.length > 0) {
+            latestItems = cat.items;
+            setMailboxItems(cat.items);
+          }
+        } catch {
+          // 离线沿用本地兜底清单
+        }
+        triggerAutoPopupIfNeeded(latestItems);
+      })();
+    }, 1400);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
 
   const hasPendingUpdate = Boolean(updaterState?.state.pending_update);
   const hasAvailableUpdate = Boolean(
@@ -2121,21 +2255,21 @@ export function App() {
   }
 
   return (
-    <div className="h-screen w-screen relative bg-[#09090B] text-[#FAFAFA] overflow-hidden">
+    <div className="h-screen w-screen relative bg-[#09090B] text-[#FAFAFA] overflow-hidden flex flex-col">
+      <TitleBar
+        markStatus={titleMarkStatus}
+        themeMode={themeMode}
+        onCycleTheme={handleCycleTheme}
+        onOpenGuide={() => setGuideOpen(true)}
+        closeToTray={closeToTray}
+      />
+
       <div
         className={cn(
-          "h-full w-full flex flex-col transition-all duration-200",
+          "flex-1 min-h-0 flex flex-col transition-all duration-200",
           isOverlayActive && "blur-[6px] scale-[0.992] opacity-65"
         )}
       >
-        <TitleBar
-          markStatus={titleMarkStatus}
-          themeMode={themeMode}
-          onCycleTheme={handleCycleTheme}
-          onOpenGuide={() => setGuideOpen(true)}
-          closeToTray={closeToTray}
-        />
-
         <div className="flex-1 min-h-0 flex">
           <Sidebar
             activeTab={activeTab}
@@ -2150,6 +2284,12 @@ export function App() {
             supportHasUnread={
               activeTab !== "support" && hasUnseenIssueUpdates(supportIssues)
             }
+            mailboxUnreadCount={mailboxUnreadCount}
+            mailboxOpen={mailboxOpen}
+            onOpenMailbox={() => {
+              setMailboxInitialId(null);
+              setMailboxOpen(true);
+            }}
           />
 
           <main className="flex-1 min-w-0 overflow-y-auto px-7 py-6">
@@ -2346,7 +2486,7 @@ export function App() {
               )}
               {activeTab === "support" && (
                 <SupportPage
-                  appVersion={updaterState?.shell_version || "0.1.8"}
+                  appVersion={updaterState?.shell_version || "0.1.9"}
                   backendRunning={serviceStatus.backend_running}
                   sidecarRunning={serviceStatus.sidecar_running}
                   comfyConnected={comfyConnected}
@@ -2407,7 +2547,7 @@ export function App() {
           ttsPort={SIDECAR_PORT}
           comfyConnected={comfyConnected}
           comfyLauncherConfigured={Boolean(comfyLauncherPath.trim())}
-          appVersion={updaterState?.shell_version || "0.1.8"}
+          appVersion={updaterState?.shell_version || "0.1.9"}
           updateBadge={updateBadge}
           updateStatusLabel={updateStatusLabel}
           checkingUpdates={updateBusy === "checking"}
@@ -2436,6 +2576,19 @@ export function App() {
         updateNotice={updateNotice}
         onConfirmUpgrade={() => void handleUnifiedUpgrade()}
         onClose={() => setUpdateModalOpen(false)}
+      />
+      <FeatureMailboxModal
+        open={mailboxOpen}
+        items={mailboxItems}
+        readIds={mailboxReadIds}
+        initialSelectedId={mailboxInitialId}
+        syncing={mailboxSyncing}
+        mirrorPrefixes={updateConfig.mirror_prefixes}
+        onMarkRead={handleMarkMailboxRead}
+        onMarkAllRead={handleMarkAllMailboxRead}
+        onSyncRemote={() => void handleSyncMailbox()}
+        onNavigate={setActiveTab}
+        onClose={() => setMailboxOpen(false)}
       />
       <RelocationGuardModal
         info={relocationInfo}

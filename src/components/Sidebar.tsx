@@ -9,6 +9,7 @@ import {
   Compass,
   Terminal,
   Settings,
+  Mail,
   HeartHandshake,
   ArrowUpRight,
 } from "lucide-react";
@@ -39,6 +40,9 @@ interface SidebarProps {
   packUpdateCount?: number;
   onOpenUpdates?: () => void;
   supportHasUnread?: boolean;
+  mailboxUnreadCount?: number;
+  mailboxOpen?: boolean;
+  onOpenMailbox?: () => void;
 }
 
 const PRIMARY_ITEMS: Array<{
@@ -67,6 +71,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   packUpdateCount = 0,
   onOpenUpdates,
   supportHasUnread = false,
+  mailboxUnreadCount = 0,
+  mailboxOpen = false,
+  onOpenMailbox,
 }) => {
   const showUpdatePill = Boolean(updateBadge) || packUpdateCount > 0;
   const updatePillText = updateBadge
@@ -166,26 +173,60 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={() => onSelect("settings")}
-          className={cn(
-            "w-full flex items-center justify-between px-2.5 py-2 rounded-md text-[13px] transition-colors",
-            activeTab === "settings"
-              ? "bg-white/[0.08] text-zinc-50 font-medium"
-              : "text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04]"
-          )}
-        >
-          <span className="flex items-center gap-2.5">
-            <Settings
+        {/* 设置（80%）+ 新功能信箱（20%）独立拆分行 */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onSelect("settings")}
+            className={cn(
+              "flex-1 min-w-0 flex items-center justify-between px-2.5 py-2 rounded-md text-[13px] transition-colors cursor-pointer",
+              activeTab === "settings"
+                ? "bg-white/[0.08] text-zinc-50 font-medium"
+                : "text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04]"
+            )}
+          >
+            <span className="flex items-center gap-2.5">
+              <Settings
+                className={cn(
+                  "w-4 h-4",
+                  activeTab === "settings" ? "text-zinc-100" : "text-zinc-500"
+                )}
+              />
+              设置
+            </span>
+          </button>
+
+          {onOpenMailbox && (
+            <button
+              type="button"
+              onClick={onOpenMailbox}
+              title={
+                mailboxUnreadCount > 0
+                  ? `新功能信箱 · 还有 ${mailboxUnreadCount} 条未读`
+                  : "新功能信箱"
+              }
               className={cn(
-                "w-4 h-4",
-                activeTab === "settings" ? "text-zinc-100" : "text-zinc-500"
+                "relative w-9 h-9 shrink-0 rounded-md flex items-center justify-center transition-colors cursor-pointer",
+                mailboxOpen
+                  ? "bg-white/[0.11] text-zinc-50"
+                  : "text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05]"
               )}
-            />
-            设置
-          </span>
-        </button>
+            >
+              <Mail
+                className={cn(
+                  "w-4 h-4",
+                  mailboxOpen ? "text-zinc-100" : "text-zinc-400"
+                )}
+              />
+              {mailboxUnreadCount > 0 && (
+                <span
+                  aria-label={`${mailboxUnreadCount} 条未读`}
+                  className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-[#111113]"
+                />
+              )}
+            </button>
+          )}
+        </div>
 
         <button
           type="button"

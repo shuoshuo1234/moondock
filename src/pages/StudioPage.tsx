@@ -39,10 +39,66 @@ const STUDIO_WORKFLOW_STORAGE_KEY = "moondock.studio.workflowPreset.v1";
 
 export interface StudioDraftTransfer {
   imageUrl?: string;
+  origRel?: string;
   charName?: string;
   folderName?: string;
   chassisTags?: string[];
   stamp: number;
+}
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string" && reader.result.startsWith("data:")) {
+        resolve(reader.result);
+      } else {
+        reject(new Error("参考图编码为 base64 失败"));
+      }
+    };
+    reader.onerror = () => reject(new Error("读取参考图数据失败"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function resolveReferenceImageDataUrl(
+  rawUrl: string,
+  origRel: string,
+  rootDir: string
+): Promise<string> {
+  const clean = rawUrl.trim();
+  if (!clean) return "";
+  if (/^data:image\/[^;]+;base64,/i.test(clean)) {
+    return clean;
+  }
+
+  // 优先走本地 Tauri 直读原图，避免受侧车 HTTP URL 或缩略图参数影响
+  if (origRel.trim() && rootDir.trim()) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const dataUrl = await invoke<string>("read_data_media_data_url", {
+        rootDir,
+        zone: "portrait_library",
+        relPath: origRel.trim(),
+      });
+      if (typeof dataUrl === "string" && /^data:image\/[^;]+;base64,/i.test(dataUrl)) {
+        return dataUrl;
+      }
+    } catch {
+      // 降级为 HTTP fetch 拉取并转 dataURL
+    }
+  }
+
+  if (/^(https?:|blob:)/i.test(clean)) {
+    const resp = await fetch(clean);
+    if (!resp.ok) {
+      throw new Error(`拉取参考图失败（HTTP ${resp.status}）`);
+    }
+    const blob = await resp.blob();
+    return blobToDataUrl(blob);
+  }
+
+  throw new Error("参考图格式不受支持，请重新从图坊载入或点击「+」重选本地图片");
 }
 
 interface StyleItem extends StylePreset {
@@ -115,6 +171,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   const [prompt, setPrompt] = useState("");
   const [refImageUrl, setRefImageUrl] = useState<string>("");
+  const [refOrigRel, setRefOrigRel] = useState<string>("");
   const [refStrength, setRefStrength] = useState(1.0);
   const [refFidelity, setRefFidelity] = useState(1.0);
 
@@ -297,7 +354,10 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   // 接收来自「图坊 → 生图台二改」传入的参考图与底盘词
   useEffect(() => {
     if (!transfer) return;
-    if (transfer.imageUrl) setRefImageUrl(transfer.imageUrl);
+    if (transfer.imageUrl) {
+      setRefImageUrl(transfer.imageUrl);
+      setRefOrigRel(transfer.origRel || "");
+    }
     if (transfer.charName) setSaveCharName(transfer.charName);
     if (transfer.folderName) setSaveFolder(transfer.folderName);
     if (transfer.chassisTags) setChassisTags(transfer.chassisTags);
@@ -382,6 +442,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     reader.onload = () => {
       if (typeof reader.result === "string") {
         setRefImageUrl(reader.result);
+        setRefOrigRel("");
       }
     };
     reader.readAsDataURL(file);
@@ -465,13 +526,16 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     notify("info", `正在请求本地侧车切换显存并调用 ComfyUI（${activeWorkflow.shortLabel}）...`);
 
     try {
+      const refDataUrl = refImageUrl
+        ? await resolveReferenceImageDataUrl(refImageUrl, refOrigRel, rootDir)
+        : "";
       const res = await fetch(`${sidecarUrl.replace(/\/+$/, "")}/comfyui/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           comfyui_origin: comfyUrl,
           workflow,
-          reference_image_b64: refImageUrl || "",
+          reference_image_b64: refDataUrl,
           free_after: true,
         }),
       });
@@ -943,7 +1007,10 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                     />
                     <button
                       type="button"
-                      onClick={() => setRefImageUrl("")}
+                      onClick={() => {
+                        setRefImageUrl("");
+                        setRefOrigRel("");
+                      }}
                       title="清除参考图"
                       data-keep-dark="true"
                       className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-black/80 text-zinc-200 flex items-center justify-center hover:bg-rose-500"

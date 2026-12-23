@@ -36,6 +36,7 @@ interface GalleryPageProps {
   onRefresh: () => Promise<void>;
   onSendToStudio: (payload: {
     imageUrl: string;
+    origRel?: string;
     charName: string;
     folderName: string;
     chassisTags: string[];
@@ -1291,8 +1292,13 @@ export const GalleryPage: React.FC<GalleryPageProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      const sendRel =
+                        previewKind === "cutout" && activeMedia?.cutoutRel
+                          ? activeMedia.cutoutRel
+                          : activeMedia?.origRel || "";
                       onSendToStudio({
                         imageUrl: fullPreviewUrl || activeMedia?.url || activeItem.cover_url,
+                        origRel: sendRel || undefined,
                         charName: activeItem.char_name,
                         folderName: activeItem.folder_name,
                         chassisTags: activeChassisTags,

@@ -49,6 +49,7 @@ import {
   scanComfyModels,
   searchOnlineModels,
   startImageModelDownload,
+  syncModelPathOverridesToDisk,
   type BilibiliUpInfo,
   type ImageModelCatalogItem,
   type ImageModelDownloadProgress,
@@ -518,10 +519,11 @@ export const EnginesPage: React.FC<EnginesPageProps> = ({
     if (!assigningModel) return;
     const next = saveModelPathOverride(assigningModel.id, assignInput.trim());
     setModelOverrides(next);
+    void syncModelPathOverridesToDisk(voiceRootDir, next);
     onToast?.(
       "success",
       assignInput.trim()
-        ? `已指定「${assigningModel.name}」路径`
+        ? `已指定「${assigningModel.name}」路径（已同步至侧车与酒馆）`
         : `已恢复「${assigningModel.name}」默认路径`
     );
     setAssigningModel(null);
@@ -531,6 +533,7 @@ export const EnginesPage: React.FC<EnginesPageProps> = ({
     if (!assigningModel) return;
     const next = saveModelPathOverride(assigningModel.id, "");
     setModelOverrides(next);
+    void syncModelPathOverridesToDisk(voiceRootDir, next);
     onToast?.("info", `已恢复「${assigningModel.name}」默认路径`);
     setAssigningModel(null);
   };

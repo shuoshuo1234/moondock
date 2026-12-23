@@ -14,9 +14,16 @@ import {
   Play,
 } from "lucide-react";
 import { cn } from "../lib/utils";
+import { InfoHint } from "../components/InfoHint";
+import {
+  LoraPickerModal,
+  isSliderLora,
+  parseLoraPath,
+} from "../components/LoraPickerModal";
 import {
   CHASSIS_CORPUS_GROUPS,
   COMFY_SIZE_PRESETS,
+  DEFAULT_PORTRAIT_TEMPLATES,
   MOSS_WORKFLOW_PRESETS,
   PORTRAIT_PROMPT_TEMPLATE,
   STYLE_PRESETS,
@@ -26,6 +33,7 @@ import {
   getMossWorkflowPreset,
   reconcileWorkflowModelsWithComfy,
   type MossWorkflowPresetId,
+  type PortraitTemplatePreset,
   type StylePreset,
 } from "../lib/comfyWorkflow";
 import {
@@ -36,8 +44,48 @@ import {
   saveRecentStudioImage,
   type CachedStudioImage,
 } from "../lib/studioCache";
+import { getStyleZhName } from "../lib/styleNamesZh";
 
 const STUDIO_WORKFLOW_STORAGE_KEY = "moondock.studio.workflowPreset.v1";
+const STUDIO_PORTRAIT_TEMPLATES_STORAGE_KEY = "moondock.studio.portraitTemplates.v1";
+
+function loadCustomPortraitTemplates(): PortraitTemplatePreset[] {
+  try {
+    const raw = localStorage.getItem(STUDIO_PORTRAIT_TEMPLATES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (x): x is PortraitTemplatePreset =>
+          Boolean(x) &&
+          typeof x.id === "string" &&
+          typeof x.name === "string" &&
+          typeof x.content === "string" &&
+          x.name.trim().length > 0 &&
+          x.content.trim().length > 0
+      )
+      .map((x) => ({
+        id: x.id,
+        name: x.name.trim(),
+        content: x.content.trim(),
+        builtin: false,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomPortraitTemplates(list: PortraitTemplatePreset[]) {
+  try {
+    localStorage.setItem(
+      STUDIO_PORTRAIT_TEMPLATES_STORAGE_KEY,
+      JSON.stringify(list.filter((x) => !x.builtin))
+    );
+  } catch {
+    // ignore
+  }
+}
 
 export interface StudioDraftTransfer {
   imageUrl?: string;
@@ -104,6 +152,8 @@ async function resolveReferenceImageDataUrl(
 }
 
 interface StyleItem extends StylePreset {
+  zhName?: string;
+  enName?: string;
   category?: string;
   thumb?: string;
 }
@@ -179,8 +229,6 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   const [activeStyle, setActiveStyle] = useState<StyleItem | null>(null);
   const [styleModalOpen, setStyleModalOpen] = useState(false);
-  const [customStyleName, setCustomStyleName] = useState("");
-  const [customStyleTag, setCustomStyleTag] = useState("");
   const [styles, setStyles] = useState<StyleItem[]>(STYLE_PRESETS);
   const [styleCategories, setStyleCategories] = useState<string[]>([]);
   const [styleCategoryFilter, setStyleCategoryFilter] = useState<string>("ALL");
@@ -199,6 +247,30 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const [lora2, setLora2] = useState("");
   const [lora2Str, setLora2Str] = useState(0.85);
   const [refreshingLora, setRefreshingLora] = useState(false);
+  const [loraPickerSlot, setLoraPickerSlot] = useState<1 | 2 | null>(null);
+
+  const handleSelectLoraForSlot = (slot: 1 | 2, nextVal: string) => {
+    const nextIsSlider = isSliderLora(nextVal);
+    if (slot === 1) {
+      setLora1(nextVal);
+      if (!nextVal) {
+        setLora1Str(0.85);
+      } else if (nextIsSlider) {
+        setLora1Str((prev) => (prev === 0 ? 1.0 : Math.max(-5, Math.min(5, prev))));
+      } else {
+        setLora1Str((prev) => (prev < 0 || prev > 1.5 ? 0.85 : prev));
+      }
+    } else {
+      setLora2(nextVal);
+      if (!nextVal) {
+        setLora2Str(0.85);
+      } else if (nextIsSlider) {
+        setLora2Str((prev) => (prev === 0 ? 1.0 : Math.max(-5, Math.min(5, prev))));
+      } else {
+        setLora2Str((prev) => (prev < 0 || prev > 1.5 ? 0.85 : prev));
+      }
+    }
+  };
 
   const [resultUrl, setResultUrl] = useState("");
   const [resultSeed, setResultSeed] = useState<number | null>(null);
@@ -215,6 +287,62 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const [saveFolder, setSaveFolder] = useState(folders[0] || "自定义");
   const [saveNewFolder, setSaveNewFolder] = useState("");
   const [saveCharName, setSaveCharName] = useState("");
+
+  // 立绘模板预设（基础模板与插件端一致 + 支持用户自定义增删）
+  const [customTemplates, setCustomTemplates] = useState<PortraitTemplatePreset[]>(() =>
+    loadCustomPortraitTemplates()
+  );
+  const [tplMenuOpen, setTplMenuOpen] = useState(false);
+  const [tplCreating, setTplCreating] = useState(false);
+  const [tplNewName, setTplNewName] = useState("");
+  const [tplNewContent, setTplNewContent] = useState("");
+  const tplMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const allPortraitTemplates = [...DEFAULT_PORTRAIT_TEMPLATES, ...customTemplates];
+
+  useEffect(() => {
+    if (!tplMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (tplMenuRef.current && !tplMenuRef.current.contains(e.target as Node)) {
+        setTplMenuOpen(false);
+        setTplCreating(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [tplMenuOpen]);
+
+  const handleCreateCustomTemplate = () => {
+    const name = tplNewName.trim();
+    const content = tplNewContent.trim();
+    if (!name || !content) {
+      notify("error", "请填写预设名称和模板内容");
+      return;
+    }
+    const item: PortraitTemplatePreset = {
+      id: `custom-${Date.now()}`,
+      name,
+      content,
+      builtin: false,
+    };
+    const next = [...customTemplates, item];
+    setCustomTemplates(next);
+    saveCustomPortraitTemplates(next);
+    setTplNewName("");
+    setTplNewContent("");
+    setTplCreating(false);
+    notify("success", `已保存立绘模板预设「${name}」`);
+  };
+
+  const handleDeleteCustomTemplate = (id: string) => {
+    const target = customTemplates.find((t) => t.id === id);
+    const next = customTemplates.filter((t) => t.id !== id);
+    setCustomTemplates(next);
+    saveCustomPortraitTemplates(next);
+    if (target) {
+      notify("info", `已删除预设「${target.name}」`);
+    }
+  };
 
   useEffect(() => {
     if (folders.length === 0) return;
@@ -237,13 +365,28 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         });
         if (cancelled) return;
         if (res.exists && res.items.length > 0) {
-          const mapped: StyleItem[] = res.items.map((item) => ({
-            id: item.id,
-            name: item.name,
-            tag: item.prompt || item.tags || item.name,
-            category: item.category || "其他",
-            thumb: item.thumb || "",
-          }));
+          const mapped: StyleItem[] = res.items.map((item) => {
+            const rawName = (item.name || "").trim();
+            const rawTags = (item.tags || "").trim();
+            const hasCjk = /[\u4e00-\u9fff]/.test(rawName);
+            const zhName = hasCjk
+              ? rawName
+              : getStyleZhName(rawName) || getStyleZhName(rawTags);
+            const enName = hasCjk
+              ? rawTags && rawTags !== rawName
+                ? rawTags
+                : ""
+              : rawTags || rawName;
+            return {
+              id: item.id,
+              name: rawName,
+              zhName,
+              enName,
+              tag: item.prompt || rawTags || rawName,
+              category: item.category || "其他",
+              thumb: item.thumb || "",
+            };
+          });
           setStyles(mapped);
           setStyleCategories(res.categories);
         }
@@ -267,6 +410,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     if (!q) return true;
     return (
       st.name.toLowerCase().includes(q) ||
+      (st.zhName || "").toLowerCase().includes(q) ||
+      (st.enName || "").toLowerCase().includes(q) ||
       st.tag.toLowerCase().includes(q) ||
       (st.category || "").toLowerCase().includes(q)
     );
@@ -391,51 +536,90 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     }
   };
 
-  const handleRefreshLoras = async () => {
+  const handleRefreshLoras = async (silent = false) => {
     setRefreshingLora(true);
     try {
       let list: string[] = [];
-      // 优先通过侧车拉取，失败再直连 ComfyUI /object_info/LoraLoaderModelOnly
+
+      // 1. 优先走 Rust 原生拉取（绕过 WebView CORS，无需依赖侧车，最稳最快）
       try {
-        const res = await fetch(
-          `${sidecarUrl.replace(/\/+$/, "")}/comfyui/loras?origin=${encodeURIComponent(
-            comfyUrl
-          )}`
-        );
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data?.loras)) list = data.loras;
+        const { invoke } = await import("@tauri-apps/api/core");
+        const nativeList = await invoke<string[]>("fetch_comfy_loras", {
+          comfyUrl,
+        });
+        if (Array.isArray(nativeList) && nativeList.length > 0) {
+          list = nativeList;
         }
       } catch {
-        // 降级直连 ComfyUI
+        // 浏览器 dev 预览降级
       }
 
-      if (list.length === 0) {
-        const res = await fetch(
-          `${comfyUrl.replace(/\/+$/, "")}/object_info/LoraLoaderModelOnly`
-        );
-        if (res.ok) {
-          const data = await res.json();
-          const entry = data?.LoraLoaderModelOnly?.input?.required?.lora_name;
-          if (Array.isArray(entry) && Array.isArray(entry[0])) {
-            list = entry[0].map(String);
+      // 2. 兜底通过侧车 /comfyui/loras 拉取
+      if (list.length === 0 && sidecarUrl) {
+        try {
+          const res = await fetch(
+            `${sidecarUrl.replace(/\/+$/, "")}/comfyui/loras?origin=${encodeURIComponent(
+              comfyUrl
+            )}`
+          );
+          if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data?.loras)) list = data.loras;
           }
+        } catch {
+          // 降级直连 ComfyUI
+        }
+      }
+
+      // 3. 浏览器预览最后兜底直连 ComfyUI
+      if (list.length === 0 && comfyUrl) {
+        try {
+          const res = await fetch(
+            `${comfyUrl.replace(/\/+$/, "")}/object_info/LoraLoaderModelOnly`
+          );
+          if (res.ok) {
+            const data = await res.json();
+            const entry = data?.LoraLoaderModelOnly?.input?.required?.lora_name;
+            if (Array.isArray(entry) && Array.isArray(entry[0])) {
+              list = entry[0].map(String);
+            } else if (
+              Array.isArray(entry) &&
+              entry[1] &&
+              Array.isArray(entry[1].options)
+            ) {
+              list = entry[1].options.map(String);
+            }
+          }
+        } catch {
+          // ignore
         }
       }
 
       setLoras(list);
-      notify(
-        list.length > 0 ? "success" : "info",
-        list.length > 0
-          ? `已同步 ${list.length} 个 LoRA 模型`
-          : "未获取到 LoRA 列表（请确认 ComfyUI 或侧车已启动）"
-      );
+      if (!silent) {
+        notify(
+          list.length > 0 ? "success" : "info",
+          list.length > 0
+            ? `已同步 ${list.length} 个 LoRA 模型`
+            : "未获取到 LoRA 列表（请确认 ComfyUI 已启动且 models/loras 目录内有模型）"
+        );
+      }
     } catch {
-      notify("error", "同步 LoRA 失败：无法连接侧车或 ComfyUI");
+      if (!silent) {
+        notify("error", "同步 LoRA 失败：无法连接 ComfyUI");
+      }
     } finally {
       setRefreshingLora(false);
     }
   };
+
+  // 开启 LoRA 或 ComfyUI 刚连上时自动拉取 LoRA 列表
+  useEffect(() => {
+    if (loraEnabled && loras.length === 0 && !refreshingLora) {
+      void handleRefreshLoras(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loraEnabled, comfyConnected, comfyUrl]);
 
   const handleRefFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -938,18 +1122,144 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         <section className="col-span-12 lg:col-span-7 space-y-4">
           {/* 提示词卡片 */}
           <div className="rounded-xl bg-[#141417] border border-white/[0.07] p-4 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-[12px] font-medium text-zinc-200">
                 生图提示词
               </span>
-              <button
-                type="button"
-                onClick={() => setPrompt(PORTRAIT_PROMPT_TEMPLATE)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.09] text-[11px] text-zinc-300 transition-colors"
-              >
-                <Sparkles className="w-3 h-3" />
-                填入立绘模板
-              </button>
+              <div ref={tplMenuRef} className="relative flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPrompt(PORTRAIT_PROMPT_TEMPLATE)}
+                  title={`一键填入基础立绘模板：${PORTRAIT_PROMPT_TEMPLATE}`}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.09] text-[11px] text-zinc-300 transition-colors"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  基础立绘模板
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTplMenuOpen((v) => !v);
+                    setTplCreating(false);
+                  }}
+                  title="选择或自定义立绘模板预设"
+                  className={cn(
+                    "inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] transition-colors",
+                    tplMenuOpen
+                      ? "bg-white/[0.11] border-white/[0.2] text-zinc-100"
+                      : "bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.08] text-zinc-300"
+                  )}
+                >
+                  <span>预设</span>
+                  {customTemplates.length > 0 && (
+                    <span className="font-mono text-[10px] text-zinc-400">
+                      {allPortraitTemplates.length}
+                    </span>
+                  )}
+                  <ChevronDown
+                    className={cn(
+                      "w-3 h-3 transition-transform",
+                      tplMenuOpen && "rotate-180"
+                    )}
+                  />
+                </button>
+
+                {tplMenuOpen && (
+                  <div className="absolute right-0 top-full mt-1.5 z-40 w-[300px] rounded-xl bg-[#18181B] border border-white/[0.12] shadow-2xl p-2 space-y-1.5">
+                    <div className="max-h-[220px] overflow-y-auto space-y-1">
+                      {allPortraitTemplates.map((tpl) => (
+                        <div
+                          key={tpl.id}
+                          className="group flex items-start justify-between gap-2 rounded-lg px-2.5 py-2 hover:bg-white/[0.06] transition-colors"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPrompt(tpl.content);
+                              setTplMenuOpen(false);
+                            }}
+                            className="flex-1 min-w-0 text-left cursor-pointer"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[12px] font-medium text-zinc-100 truncate">
+                                {tpl.name}
+                              </span>
+                              {tpl.builtin && (
+                                <span className="px-1.5 py-0.2 rounded bg-white/[0.07] text-[10px] text-zinc-400 shrink-0">
+                                  默认
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-zinc-500 truncate mt-0.5">
+                              {tpl.content}
+                            </div>
+                          </button>
+                          {!tpl.builtin && (
+                            <button
+                              type="button"
+                              title="删除此预设"
+                              onClick={() => handleDeleteCustomTemplate(tpl.id)}
+                              className="p-1 rounded text-zinc-500 hover:text-rose-400 hover:bg-white/[0.06] opacity-70 group-hover:opacity-100 transition-colors shrink-0"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="pt-1.5 border-t border-white/[0.07]">
+                      {!tplCreating ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTplNewName("");
+                            setTplNewContent(prompt.trim() || PORTRAIT_PROMPT_TEMPLATE);
+                            setTplCreating(true);
+                          }}
+                          className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[11.5px] text-zinc-200 transition-colors"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          添加自定义预设
+                        </button>
+                      ) : (
+                        <div className="space-y-2 p-1">
+                          <input
+                            type="text"
+                            value={tplNewName}
+                            onChange={(e) => setTplNewName(e.target.value)}
+                            placeholder="预设名称（如：古风半身立绘）"
+                            className="w-full rounded-md bg-[#09090B] border border-white/[0.1] px-2.5 py-1.5 text-[12px] text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/25 select-text"
+                          />
+                          <textarea
+                            rows={3}
+                            value={tplNewContent}
+                            onChange={(e) => setTplNewContent(e.target.value)}
+                            placeholder="输入模板提示词内容..."
+                            className="w-full rounded-md bg-[#09090B] border border-white/[0.1] px-2.5 py-1.5 text-[11.5px] text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/25 resize-none select-text"
+                          />
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setTplCreating(false)}
+                              className="px-2.5 py-1 rounded-md text-[11px] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.05] transition-colors"
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleCreateCustomTemplate}
+                              className="px-2.5 py-1 rounded-md bg-zinc-50 hover:bg-zinc-200 text-[11px] font-medium text-zinc-950 transition-colors"
+                            >
+                              保存预设
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
 
             <textarea
@@ -1095,7 +1405,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                     />
                   )}
                   {activeStyle ? (
-                    <span className="text-zinc-100 truncate">{activeStyle.name}</span>
+                    <span className="text-zinc-100 truncate">
+                      {activeStyle.zhName && activeStyle.enName
+                        ? `${activeStyle.zhName} · ${activeStyle.enName}`
+                        : activeStyle.zhName || activeStyle.name}
+                    </span>
                   ) : (
                     <span className="text-zinc-500 truncate">默认（未指定画风标签）</span>
                   )}
@@ -1121,24 +1435,24 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               </div>
             </div>
 
-            {/* 角色底盘语料库 */}
+            {/* 角色底盘语料库（默认半展开渐隐 + 底部居中展开按钮，避免被忽略） */}
             <div className="pt-3 border-t border-white/[0.06] space-y-2.5">
-              <button
-                type="button"
-                onClick={() => setChassisOpen((v) => !v)}
-                className="w-full flex items-center justify-between text-[12px] font-medium text-zinc-200"
-              >
-                <span>角色底盘语料库</span>
-                <span className="flex items-center gap-2 text-[11px] font-mono text-zinc-500">
-                  {chassisTags.length > 0 && `已选 ${chassisTags.length}`}
-                  <ChevronDown
-                    className={cn(
-                      "w-4 h-4 transition-transform",
-                      chassisOpen && "rotate-180"
-                    )}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[12px] font-medium text-zinc-200">
+                  <span>角色底盘语料库</span>
+                  <InfoHint
+                    align="left"
+                    text={
+                      "用于锁定角色的基础体型、年龄段与种族特征，提升参考图生图的一致性。\n例如参考图是「兽人孩童」角色，勾选对应底盘词可避免生图时出现体型成人化、年龄跑偏或兽耳/种族特征丢失等问题。"
+                    }
                   />
-                </span>
-              </button>
+                </div>
+                {chassisTags.length > 0 && (
+                  <span className="text-[11px] font-mono text-zinc-400">
+                    已选 {chassisTags.length}
+                  </span>
+                )}
+              </div>
 
               {chassisTags.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
@@ -1156,8 +1470,23 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 </div>
               )}
 
-              {chassisOpen && (
-                <div className="rounded-lg bg-[#09090B] border border-white/[0.06] p-3 space-y-2.5">
+              <div className="relative rounded-lg bg-[#09090B] border border-white/[0.06] overflow-hidden">
+                <div
+                  className={cn(
+                    "p-3 space-y-2.5 transition-all",
+                    !chassisOpen && "max-h-[122px] overflow-hidden pb-9"
+                  )}
+                  style={
+                    !chassisOpen
+                      ? {
+                          WebkitMaskImage:
+                            "linear-gradient(to bottom, #000 0%, #000 48%, rgba(0,0,0,0.22) 78%, transparent 100%)",
+                          maskImage:
+                            "linear-gradient(to bottom, #000 0%, #000 48%, rgba(0,0,0,0.22) 78%, transparent 100%)",
+                        }
+                      : undefined
+                  }
+                >
                   {CHASSIS_CORPUS_GROUPS.map((g) => (
                     <div key={g.id} className="space-y-1">
                       <div className="text-[10px] text-zinc-500">{g.label}</div>
@@ -1183,112 +1512,237 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                       </div>
                     </div>
                   ))}
-                  <div className="flex items-center gap-1.5 pt-1">
-                    <input
-                      type="text"
-                      value={customChassis}
-                      onChange={(e) => setCustomChassis(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") addCustomChassisTag();
-                      }}
-                      placeholder="添加底盘词（如：九尾狐、二头身、透明幽灵）"
-                      className="flex-1 px-2.5 py-1 rounded bg-[#141417] border border-white/[0.08] text-[11px] text-zinc-200 focus:outline-none"
-                    />
+                  {chassisOpen && (
+                    <div className="flex items-center gap-1.5 pt-1">
+                      <input
+                        type="text"
+                        value={customChassis}
+                        onChange={(e) => setCustomChassis(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") addCustomChassisTag();
+                        }}
+                        placeholder="添加底盘词（如：九尾狐、二头身、透明幽灵）"
+                        className="flex-1 px-2.5 py-1 rounded bg-[#141417] border border-white/[0.08] text-[11px] text-zinc-200 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={addCustomChassisTag}
+                        className="px-2.5 py-1 rounded bg-white/[0.07] hover:bg-white/[0.12] text-[11px] text-zinc-200"
+                      >
+                        + 添加
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {!chassisOpen ? (
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 pb-2 pt-4 flex justify-center">
                     <button
                       type="button"
-                      onClick={addCustomChassisTag}
-                      className="px-2.5 py-1 rounded bg-white/[0.07] hover:bg-white/[0.12] text-[11px] text-zinc-200"
+                      onClick={() => setChassisOpen(true)}
+                      className="pointer-events-auto inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#18181B]/95 hover:bg-[#222228] border border-white/[0.12] text-[11px] text-zinc-300 hover:text-zinc-100 shadow-md transition-colors cursor-pointer"
                     >
-                      + 添加
+                      <span>展开全部</span>
+                      <ChevronDown className="w-3 h-3" />
                     </button>
                   </div>
-                </div>
-              )}
-            </div>
-
-            {/* 额外 LoRA 1 & 2 */}
-            {loraEnabled && (
-              <div className="pt-3 border-t border-white/[0.06] space-y-3">
-                <div className="grid grid-cols-12 gap-3 items-end">
-                  <div className="col-span-7 space-y-1">
-                    <label className="text-[11px] text-zinc-400">LoRA 1</label>
-                    <select
-                      value={lora1}
-                      onChange={(e) => setLora1(e.target.value)}
-                      className="w-full px-2.5 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] text-[12px] text-zinc-200 focus:outline-none"
+                ) : (
+                  <div className="pb-2.5 pt-0.5 flex justify-center border-t border-white/[0.04]">
+                    <button
+                      type="button"
+                      onClick={() => setChassisOpen(false)}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-[11px] text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer"
                     >
-                      <option value="" className="bg-[#141417]">
-                        不使用 LoRA 1
-                      </option>
-                      {loras.map((name) => (
-                        <option key={name} value={name} className="bg-[#141417]">
-                          {name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="col-span-5 space-y-1">
-                    <div className="flex justify-between text-[11px]">
-                      <span className="text-zinc-400">强度</span>
-                      <span className="font-mono text-zinc-200">
-                        {lora1Str.toFixed(2)}
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1.5}
-                      step={0.05}
-                      value={lora1Str}
-                      onChange={(e) => setLora1Str(Number(e.target.value))}
-                      className="w-full h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
-                    />
-                  </div>
-                </div>
-
-                {lora1 && (
-                  <div className="grid grid-cols-12 gap-3 items-end">
-                    <div className="col-span-7 space-y-1">
-                      <label className="text-[11px] text-zinc-400">LoRA 2</label>
-                      <select
-                        value={lora2}
-                        onChange={(e) => setLora2(e.target.value)}
-                        className="w-full px-2.5 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] text-[12px] text-zinc-200 focus:outline-none"
-                      >
-                        <option value="" className="bg-[#141417]">
-                          不使用 LoRA 2
-                        </option>
-                        {loras.map((name) => (
-                          <option key={name} value={name} className="bg-[#141417]">
-                            {name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="col-span-5 space-y-1">
-                      <div className="flex justify-between text-[11px]">
-                        <span className="text-zinc-400">强度</span>
-                        <span className="font-mono text-zinc-200">
-                          {lora2Str.toFixed(2)}
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1.5}
-                        step={0.05}
-                        value={lora2Str}
-                        onChange={(e) => setLora2Str(Number(e.target.value))}
-                        className="w-full h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
-                      />
-                    </div>
+                      <span>收起</span>
+                      <ChevronDown className="w-3 h-3 rotate-180" />
+                    </button>
                   </div>
                 )}
               </div>
-            )}
+            </div>
+
+            {/* 额外 LoRA 1 & 2（真目录分组选择器 + 滑块 LoRA 自动解锁 -5~5 双向滑条） */}
+            {loraEnabled && (() => {
+              const renderLoraSlot = (
+                slot: 1 | 2,
+                value: string,
+                strength: number,
+                setStrength: (v: number) => void
+              ) => {
+                const parsed = value ? parseLoraPath(value) : null;
+                const sliderMode = isSliderLora(value);
+                const formattedVal = sliderMode
+                  ? `${strength > 0 ? "+" : ""}${strength.toFixed(1)}`
+                  : strength.toFixed(2);
+
+                return (
+                  <div className="grid grid-cols-12 gap-3 items-end">
+                    <div className="col-span-7 space-y-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-[11px] text-zinc-400 flex items-center gap-1.5">
+                          <span>LoRA {slot}</span>
+                          {slot === 1 && loras.length > 0 && (
+                            <span className="font-mono text-[10px] text-zinc-500">
+                              ({loras.length})
+                            </span>
+                          )}
+                          {sliderMode && (
+                            <span className="px-1.5 py-0.2 rounded bg-sky-500/15 border border-sky-400/25 font-mono text-[9.5px] text-sky-300">
+                              滑块 -5~5
+                            </span>
+                          )}
+                        </label>
+                        {slot === 1 && (
+                          <button
+                            type="button"
+                            disabled={refreshingLora}
+                            onClick={() => void handleRefreshLoras(false)}
+                            className="inline-flex items-center gap-1 text-[10.5px] text-zinc-400 hover:text-zinc-200 transition-colors disabled:opacity-50"
+                          >
+                            <RefreshCw
+                              className={cn(
+                                "w-3 h-3",
+                                refreshingLora && "animate-spin"
+                              )}
+                            />
+                            <span>
+                              {refreshingLora
+                                ? "同步中..."
+                                : loras.length === 0
+                                ? "重新获取"
+                                : "刷新"}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setLoraPickerSlot(slot)}
+                          title={parsed ? parsed.norm : `点击选择 LoRA ${slot}`}
+                          className={cn(
+                            "flex-1 min-w-0 h-[34px] px-2.5 rounded-md bg-[#09090B] border text-left flex items-center justify-between gap-2 transition-colors cursor-pointer",
+                            parsed
+                              ? "border-white/[0.14] hover:border-white/[0.26] text-zinc-100"
+                              : "border-white/[0.08] hover:border-white/[0.18] text-zinc-400"
+                          )}
+                        >
+                          <span className="min-w-0 flex-1 flex items-center gap-1.5">
+                            {parsed ? (
+                              <>
+                                <span className="text-[12px] truncate">
+                                  {parsed.displayName}
+                                </span>
+                                {parsed.dirPath && (
+                                  <span className="text-[10px] font-mono text-zinc-500 truncate max-w-[90px] shrink-0">
+                                    {parsed.dirPath}
+                                  </span>
+                                )}
+                              </>
+                            ) : (
+                              <span className="text-[12px] truncate">
+                                {refreshingLora
+                                  ? "正在获取 LoRA 列表..."
+                                  : loras.length === 0
+                                  ? "未获取到 LoRA（点击刷新）"
+                                  : `选择 LoRA ${slot}...`}
+                              </span>
+                            )}
+                          </span>
+                          <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                        </button>
+
+                        {value && (
+                          <button
+                            type="button"
+                            onClick={() => handleSelectLoraForSlot(slot, "")}
+                            title={`清除 LoRA ${slot}`}
+                            className="h-[34px] w-[30px] rounded-md bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.08] text-zinc-400 hover:text-zinc-100 flex items-center justify-center shrink-0 transition-colors"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="col-span-5 space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-zinc-400">强度</span>
+                        {sliderMode ? (
+                          <button
+                            type="button"
+                            onClick={() => setStrength(0)}
+                            title="点击或双击滑条一键归零"
+                            className={cn(
+                              "font-mono px-1 rounded hover:bg-white/[0.08] transition-colors cursor-pointer",
+                              strength > 0
+                                ? "text-emerald-300"
+                                : strength < 0
+                                ? "text-sky-300"
+                                : "text-zinc-400"
+                            )}
+                          >
+                            {formattedVal}
+                          </button>
+                        ) : (
+                          <span className="font-mono text-zinc-200">
+                            {formattedVal}
+                          </span>
+                        )}
+                      </div>
+                      <div className="relative flex items-center h-[22px]">
+                        {sliderMode && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[1.5px] h-3 rounded-full bg-white/30"
+                          />
+                        )}
+                        <input
+                          type="range"
+                          min={sliderMode ? -5 : 0}
+                          max={sliderMode ? 5 : 1.5}
+                          step={sliderMode ? 0.1 : 0.05}
+                          value={strength}
+                          onDoubleClick={() => {
+                            if (sliderMode) setStrength(0);
+                          }}
+                          title={sliderMode ? "双向滑块（-5.0 ~ +5.0），双击归零" : "LoRA 强度（0 ~ 1.5）"}
+                          onChange={(e) => setStrength(Number(e.target.value))}
+                          className="relative z-10 w-full h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              };
+
+              return (
+                <div className="pt-3 border-t border-white/[0.06] space-y-3">
+                  {renderLoraSlot(1, lora1, lora1Str, setLora1Str)}
+                  {lora1 && renderLoraSlot(2, lora2, lora2Str, setLora2Str)}
+                </div>
+              );
+            })()}
           </div>
         </section>
       </div>
+
+      {/* LoRA 目录分组选择器弹窗 */}
+      <LoraPickerModal
+        open={loraPickerSlot !== null}
+        slotLabel={loraPickerSlot === 2 ? "LoRA 2" : "LoRA 1"}
+        selectedValue={loraPickerSlot === 2 ? lora2 : lora1}
+        loras={loras}
+        refreshing={refreshingLora}
+        onSelect={(val) => {
+          if (loraPickerSlot === 1 || loraPickerSlot === 2) {
+            handleSelectLoraForSlot(loraPickerSlot, val);
+          }
+        }}
+        onRefresh={() => void handleRefreshLoras(false)}
+        onClose={() => setLoraPickerSlot(null)}
+      />
 
       {/* 画风库弹窗 */}
       {styleModalOpen && (
@@ -1395,13 +1849,13 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                             : "bg-[#0D0D0F] border-white/[0.07] hover:border-white/[0.2]"
                         )}
                       >
-                        <div className="aspect-[4/3] w-full bg-[#09090B] relative overflow-hidden flex items-center justify-center">
+                        <div className="aspect-[3/4] w-full bg-[#09090B] relative overflow-hidden flex items-center justify-center">
                           {thumbSrc ? (
                             <img
                               src={thumbSrc}
-                              alt={st.name}
+                              alt={st.zhName ? `${st.zhName} (${st.name})` : st.name}
                               loading="lazy"
-                              className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                              className="w-full h-full object-contain group-hover:scale-[1.03] transition-transform duration-200"
                             />
                           ) : (
                             <Palette className="w-5 h-5 text-zinc-700" />
@@ -1417,10 +1871,10 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                         </div>
                         <div className="p-2 min-w-0">
                           <div className="text-[12px] font-medium text-zinc-100 truncate">
-                            {st.name}
+                            {st.zhName || st.name}
                           </div>
-                          <div className="text-[10px] text-zinc-500 mt-0.5 line-clamp-1">
-                            {st.tag}
+                          <div className="text-[10px] text-zinc-400 mt-0.5 truncate">
+                            {st.enName || st.tag}
                           </div>
                         </div>
                       </button>
@@ -1428,45 +1882,6 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                   })}
                 </div>
               )}
-            </div>
-
-            <div className="pt-3 border-t border-white/[0.06] space-y-2">
-              <div className="text-[11px] text-zinc-400">新增自定义画风</div>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={customStyleName}
-                  onChange={(e) => setCustomStyleName(e.target.value)}
-                  placeholder="画风名称"
-                  className="w-32 px-2.5 py-1.5 rounded bg-[#09090B] border border-white/[0.08] text-[12px] text-zinc-200 focus:outline-none"
-                />
-                <input
-                  type="text"
-                  value={customStyleTag}
-                  onChange={(e) => setCustomStyleTag(e.target.value)}
-                  placeholder="前置提示词描述"
-                  className="flex-1 px-2.5 py-1.5 rounded bg-[#09090B] border border-white/[0.08] text-[12px] text-zinc-200 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!customStyleName.trim() || !customStyleTag.trim()) return;
-                    const created: StylePreset = {
-                      id: `custom-${Date.now()}`,
-                      name: customStyleName.trim(),
-                      tag: customStyleTag.trim(),
-                    };
-                    setStyles((prev) => [created, ...prev]);
-                    setActiveStyle(created);
-                    setCustomStyleName("");
-                    setCustomStyleTag("");
-                    setStyleModalOpen(false);
-                  }}
-                  className="px-3 py-1.5 rounded bg-zinc-50 text-zinc-950 text-[12px] font-medium"
-                >
-                  添加
-                </button>
-              </div>
             </div>
           </div>
         </div>

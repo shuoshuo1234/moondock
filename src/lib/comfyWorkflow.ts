@@ -136,8 +136,25 @@ export const STYLE_PRESETS: StylePreset[] = [
   { id: "photo", name: "写实人像摄影", tag: "35mm 电影胶片人像摄影，自然景深与真实光影" },
 ];
 
+// 与酒馆月声插件端（index.js 默认配置）保持完全一致的基础立绘模板
 export const PORTRAIT_PROMPT_TEMPLATE =
-  "纯白背景，全身正面立绘，站姿自然舒展，清晰展现完整发型、五官神态与日常服装细节，柔和均匀棚拍光，无多余背景杂物。";
+  "solo，全身立绘，正面站姿，双手自然下垂，纯色干净背景，五官清晰，平视镜头";
+
+export interface PortraitTemplatePreset {
+  id: string;
+  name: string;
+  content: string;
+  builtin?: boolean;
+}
+
+export const DEFAULT_PORTRAIT_TEMPLATES: PortraitTemplatePreset[] = [
+  {
+    id: "builtin-portrait-base",
+    name: "基础立绘模板",
+    content: PORTRAIT_PROMPT_TEMPLATE,
+    builtin: true,
+  },
+];
 
 /**
  * 与插件端 comfyui-studio.js 完全一致的默认 MOSS + SnapRef 工作流节点清单

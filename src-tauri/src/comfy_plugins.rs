@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "windows")]
@@ -9,6 +9,10 @@ use std::os::windows::process::CommandExt;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(target_os = "windows")]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+#[cfg(target_os = "windows")]
+const DETACHED_PROCESS: u32 = 0x0000_0008;
 
 fn configure_hidden(cmd: &mut Command) {
     #[cfg(target_os = "windows")]
@@ -678,6 +682,31 @@ pub async fn get_launcher_icon(path: String) -> String {
     .unwrap_or_default()
 }
 
+fn extract_choices_from_input_spec(spec: &serde_json::Value) -> Vec<String> {
+    let Some(arr) = spec.as_array() else {
+        return Vec::new();
+    };
+    // 经典 ComfyUI 格式: [["a.safetensors", "b.safetensors"], {...}]
+    if let Some(list) = arr.first().and_then(|v| v.as_array()) {
+        return list
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .collect();
+    }
+    // 新版 ComfyUI COMBO 格式: ["COMBO", {"options": ["a.safetensors", ...]}]
+    if let Some(opts) = arr
+        .get(1)
+        .and_then(|v| v.get("options"))
+        .and_then(|v| v.as_array())
+    {
+        return opts
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .collect();
+    }
+    Vec::new()
+}
+
 fn fetch_node_input_choices(base: &str, node: &str, field: &str) -> Vec<String> {
     let url = format!("{}/object_info/{}", base, node);
     let mut cmd = Command::new("curl.exe");
@@ -696,15 +725,54 @@ fn fetch_node_input_choices(base: &str, node: &str, field: &str) -> Vec<String> 
         .and_then(|n| n.get("input"))
         .and_then(|i| i.get("required"))
         .and_then(|r| r.get(field))
-        .and_then(|f| f.as_array())
-        .and_then(|arr| arr.first())
-        .and_then(|choices| choices.as_array())
-        .map(|list| {
-            list.iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect()
-        })
+        .map(extract_choices_from_input_spec)
         .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn fetch_comfy_loras(comfy_url: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = comfy_url.trim().trim_end_matches('/').to_string();
+        if base.is_empty() {
+            return Ok(Vec::new());
+        }
+        for node in ["LoraLoaderModelOnly", "LoraLoader"] {
+            let list = fetch_node_input_choices(&base, node, "lora_name");
+            if !list.is_empty() {
+                return Ok(list);
+            }
+        }
+        Ok(Vec::new())
+    })
+    .await
+    .map_err(|e| format!("拉取 ComfyUI LoRA 列表失败: {}", e))?
+}
+
+#[tauri::command]
+pub fn save_comfy_model_overrides(
+    root_dir: String,
+    overrides: std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    let root = PathBuf::from(root_dir.trim());
+    if !root.is_dir() {
+        return Ok(());
+    }
+    let data_dir = root.join("data");
+    fs::create_dir_all(&data_dir).map_err(|e| format!("创建数据目录失败: {}", e))?;
+    let target = data_dir.join("comfy_model_overrides.json");
+    let mut cleaned = std::collections::BTreeMap::new();
+    for (k, v) in overrides {
+        let tk = k.trim().to_string();
+        let tv = v.trim().to_string();
+        if !tk.is_empty() && !tv.is_empty() {
+            cleaned.insert(tk, tv);
+        }
+    }
+    let text = serde_json::to_string_pretty(&cleaned)
+        .map_err(|e| format!("序列化模型映射失败: {}", e))?;
+    fs::write(&target, format!("{}\n", text))
+        .map_err(|e| format!("写入模型映射失败: {}", e))?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -774,43 +842,69 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 #[tauri::command]
 pub async fn launch_comfy_launcher(launcher_path: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let info = resolve_launcher_sync(&launcher_path)?;
-        let file_ps = info.launcher_path.replace('\'', "''");
-        let work_dir = if !info.working_dir.trim().is_empty()
-            && Path::new(&info.working_dir).is_dir()
-        {
-            info.working_dir.clone()
-        } else {
-            Path::new(&info.launcher_path)
-                .parent()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default()
-        };
-        let work_ps = work_dir.replace('\'', "''");
-
-        let script = if !work_ps.is_empty() {
-            format!(
-                "Start-Process -FilePath '{f}' -WorkingDirectory '{w}'",
-                f = file_ps,
-                w = work_ps
-            )
-        } else {
-            format!("Start-Process -FilePath '{f}'", f = file_ps)
-        };
-
-        let mut cmd = Command::new("powershell.exe");
-        cmd.args(["-NoProfile", "-Command", &script]);
-        configure_hidden(&mut cmd);
-        let out = cmd
-            .output()
-            .map_err(|e| format!("启动 ComfyUI 失败: {}", e))?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(format!("启动 ComfyUI 失败: {}", err));
+        let trimmed = launcher_path.trim().trim_matches('"');
+        if trimmed.is_empty() {
+            return Err("启动器路径为空".to_string());
         }
+        let path = PathBuf::from(trimmed);
+        if !path.is_file() {
+            return Err(format!("未找到启动器文件: {}", trimmed));
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(ext.as_str(), "lnk" | "exe" | "bat" | "cmd") {
+            return Err("仅支持 .lnk 快捷方式、.exe 启动器或 .bat/.cmd 启动脚本".to_string());
+        }
+
+        let display_name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("ComfyUI 启动器")
+            .to_string();
+        let work_dir = path
+            .parent()
+            .filter(|p| p.is_dir())
+            .map(|p| p.to_path_buf());
+
+        // 真正的 Fire-and-Forget 脱手拉起：不等待子进程、不接管 stdio 管道、不重复提取图标
+        if ext == "exe" {
+            let mut cmd = Command::new(&path);
+            if let Some(ref wd) = work_dir {
+                cmd.current_dir(wd);
+            }
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            #[cfg(target_os = "windows")]
+            {
+                cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
+            }
+            cmd.spawn()
+                .map_err(|e| format!("启动 ComfyUI 失败: {}", e))?;
+        } else {
+            let mut cmd = Command::new("cmd.exe");
+            cmd.arg("/C").arg("start").arg("");
+            if let Some(ref wd) = work_dir {
+                cmd.arg("/D").arg(wd);
+            }
+            cmd.arg(&path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            #[cfg(target_os = "windows")]
+            {
+                cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+            }
+            cmd.spawn()
+                .map_err(|e| format!("启动 ComfyUI 失败: {}", e))?;
+        }
+
         Ok(format!(
-            "已拉起「{}」，请稍候等待 ComfyUI 完成初始化...",
-            info.display_name
+            "已触发启动「{}」，ComfyUI 将在后台独立初始化",
+            display_name
         ))
     })
     .await

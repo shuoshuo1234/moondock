@@ -43,7 +43,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     if (target?.closest("button, input, select, textarea, a, [data-no-drag='true']")) {
       return;
     }
-    e.preventDefault();
     if (e.detail === 2) {
       void runWindowAction("maximize");
       return;
@@ -57,10 +56,14 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
   return (
     <header
+      data-tauri-drag-region
       onMouseDown={handleHeaderMouseDown}
       className="h-[38px] shrink-0 flex items-center justify-between px-3 bg-[#0D0D0F] border-b border-white/[0.06] select-none cursor-default"
     >
-      <div className="flex items-center gap-2.5 pl-1 pointer-events-none">
+      <div
+        data-tauri-drag-region
+        className="flex items-center gap-2.5 pl-1 pointer-events-none"
+      >
         <MoonDockMark size={18} status={markStatus} className="text-zinc-100" />
         <span className="text-[13px] font-medium tracking-tight text-zinc-100">
           MoonDock
@@ -69,7 +72,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         <span className="text-[12px] text-zinc-400">月坞</span>
       </div>
 
-      <div className="flex items-center gap-2">
+      <div data-no-drag="true" className="flex items-center gap-2">
         {onOpenGuide && (
           <button
             type="button"

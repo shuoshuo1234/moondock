@@ -430,6 +430,27 @@ export function getEffectiveModelPath(modelId: string, defaultPath: string): str
   return overrides[modelId] || defaultPath;
 }
 
+/**
+ * 将月坞手动指定的模型路径映射同步落盘到 MoonVoice/data/comfy_model_overrides.json，
+ * 让侧车底座与 PC/手机酒馆在生图时自动共享生效。
+ */
+export async function syncModelPathOverridesToDisk(
+  rootDir: string,
+  overrides?: Record<string, string>
+): Promise<void> {
+  const cleanRoot = rootDir.trim();
+  if (!cleanRoot) return;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("save_comfy_model_overrides", {
+      rootDir: cleanRoot,
+      overrides: overrides ?? loadModelPathOverrides(),
+    });
+  } catch {
+    // 浏览器预览模式静默忽略
+  }
+}
+
 export function isImageModelDownloadActive(
   progress?: ImageModelDownloadProgress | null
 ): boolean {

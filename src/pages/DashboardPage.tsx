@@ -216,9 +216,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     (engineReady ? 1 : 0) + (models.length > 0 ? 1 : 0) + (hasAudioAssets ? 1 : 0);
   const modelDownloading = isModelDownloadActive(modelDownloadProgress);
   const envBootstrapping = isEnvBootstrapActive(envBootstrapProgress);
+  const isSidecarOnlyRunning =
+    ttsState === "running" &&
+    serviceStatus.sidecar_running &&
+    !serviceStatus.backend_running;
   const isPartialRunning =
     ttsState === "stopped" &&
-    (serviceStatus.backend_running || serviceStatus.sidecar_running);
+    serviceStatus.backend_running &&
+    !serviceStatus.sidecar_running;
 
   return (
     <div className="space-y-4">
@@ -256,7 +261,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         {/* 左 65% (col-span-8)：Breeze TTS 2 主引擎卡片 */}
         <section className="col-span-12 lg:col-span-8 rounded-xl bg-[#141417] border border-white/[0.07] p-5 flex flex-col justify-between gap-4">
           <div className="flex items-start justify-between gap-3">
-            <div className="flex items-center gap-3.5 min-w-0 flex-1">
+            <div className="flex items-center gap-3 min-w-0 flex-1 overflow-hidden">
               <div className="flex items-center justify-center shrink-0">
                 <MoonDockMark
                   size={44}
@@ -264,16 +269,25 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   className="text-zinc-50"
                 />
               </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2.5">
-                  <h2 className="text-[15px] font-medium text-zinc-50 whitespace-nowrap">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 min-w-0">
+                  <h2 className="text-[15px] font-medium text-zinc-50 whitespace-nowrap truncate">
                     Breeze TTS 2
                   </h2>
-                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-white/[0.05] border border-white/[0.06] font-mono text-[11px] text-zinc-300 whitespace-nowrap shrink-0">
+                  <span
+                    title={
+                      isSidecarOnlyRunning
+                        ? "控制台底座 (:7881) 已运行，可直接连接酒馆与 ComfyUI 生图；未加载语音推理后端"
+                        : undefined
+                    }
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-white/[0.05] border border-white/[0.06] font-mono text-[11px] text-zinc-300 whitespace-nowrap shrink-0"
+                  >
                     <span
                       className={`w-1.5 h-1.5 rounded-full ${
                         ttsState === "running"
-                          ? "bg-emerald-400"
+                          ? isSidecarOnlyRunning
+                            ? "bg-sky-400"
+                            : "bg-emerald-400"
                           : ttsState === "starting"
                           ? "bg-amber-400 animate-pulse"
                           : isPartialRunning
@@ -282,7 +296,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       }`}
                     />
                     {ttsState === "running"
-                      ? "运行中"
+                      ? isSidecarOnlyRunning
+                        ? "仅底座"
+                        : "运行中"
                       : ttsState === "starting"
                       ? "处理中"
                       : isPartialRunning
@@ -291,7 +307,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   </span>
                 </div>
                 <p className="mt-1 text-[12px] text-zinc-400 font-mono whitespace-nowrap truncate">
-                  侧车 :{sidecarPort} · 推理 :{serviceStatus.backend_port} · 4轨混音
+                  侧车 :{sidecarPort} · 推理 :{serviceStatus.backend_port}
                 </p>
               </div>
             </div>
@@ -310,7 +326,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </button>
               )}
 
-              {/* 动态拆分控制轨：未启动时宽按钮「启动月坞」；启动后往左平滑收窄并支持终止，右侧展开 ComfyUI 启动位 */}
+              {/* 动态拆分控制轨：未启动时宽按钮「启动月坞」；启动后往左平滑收窄并支持终止，右侧展开 ComfyUI 快捷启动位 */}
               <div className="w-[248px] flex items-center shrink-0">
                 <button
                   type="button"
@@ -363,7 +379,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 <div
                   className={`overflow-hidden transition-all duration-300 ease-out shrink-0 ${
                     ttsState === "starting" || ttsState === "running"
-                      ? "w-[116px] ml-2 opacity-100"
+                      ? "w-[122px] ml-2 opacity-100"
                       : "w-0 ml-0 opacity-0 pointer-events-none"
                   }`}
                 >
@@ -372,7 +388,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       type="button"
                       disabled
                       title="ComfyUI 已启动并连接正常"
-                      className="w-[116px] h-[38px] px-2.5 rounded-lg bg-white/[0.04] text-zinc-500 border border-white/[0.06] text-[12px] font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-default"
+                      className="w-[122px] h-[38px] px-2.5 rounded-lg bg-white/[0.04] text-zinc-500 border border-white/[0.06] text-[12px] font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-default"
                     >
                       <Check className="w-3.5 h-3.5 text-emerald-400/75 shrink-0" />
                       <span>已启动</span>
@@ -382,10 +398,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       type="button"
                       disabled={launchingComfy}
                       onClick={onLaunchComfy}
-                      title={`一键启动：${(
+                      title={`快捷启动：${(
                         comfyLauncherPath.split(/[\\/]/).pop() || comfyLauncherPath
                       ).replace(/\.lnk$/i, "")}`}
-                      className="w-[116px] h-[38px] px-2.5 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] text-zinc-100 border border-white/[0.12] text-[12px] font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-60"
+                      className="w-[122px] h-[38px] px-2.5 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] text-zinc-100 border border-white/[0.12] text-[12px] font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-60"
                     >
                       {launchingComfy ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
@@ -398,17 +414,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       ) : (
                         <Sparkles className="w-3.5 h-3.5 shrink-0" />
                       )}
-                      <span>{launchingComfy ? "启动中..." : "启动画图"}</span>
+                      <span>{launchingComfy ? "触发中..." : "启动 ComfyUI"}</span>
                     </button>
                   ) : (
                     <button
                       type="button"
                       onClick={() => setBindLauncherModalOpen(true)}
                       title="尚未绑定 ComfyUI 启动器，点击引导绑定"
-                      className="w-[116px] h-[38px] px-2.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] text-zinc-300 hover:text-zinc-100 border border-dashed border-white/[0.18] text-[12px] font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                      className="w-[122px] h-[38px] px-2.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] text-zinc-300 hover:text-zinc-100 border border-dashed border-white/[0.18] text-[12px] font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
                     >
                       <Link2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>绑定画图</span>
+                      <span>绑定 ComfyUI</span>
                     </button>
                   )}
                 </div>

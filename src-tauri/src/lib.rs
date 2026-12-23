@@ -470,7 +470,7 @@ pub(crate) fn spawn_and_wait_backend(app: &AppHandle, root: &Path) -> Result<(),
 }
 
 pub(crate) fn spawn_and_wait_sidecar(app: &AppHandle, root: &Path, lan_mode: bool) -> Result<(), String> {
-    if http_health_ok(SIDECAR_PORT, 600) {
+    if tcp_port_open(SIDECAR_PORT, 400) {
         emit_service_log(app, "info", "侧车网关 (:7881) 已在运行，直接复用");
         return Ok(());
     }
@@ -532,8 +532,8 @@ pub(crate) fn spawn_and_wait_sidecar(app: &AppHandle, root: &Path, lan_mode: boo
             emit_service_log(app, "info", "已手动终止侧车网关启动");
             return Err("已手动终止启动".to_string());
         }
-        if http_health_ok(SIDECAR_PORT, 600) {
-            emit_service_log(app, "info", "侧车网关 (:7881) 健康检查通过，服务已完全就绪");
+        if tcp_port_open(SIDECAR_PORT, 400) {
+            emit_service_log(app, "info", "侧车网关 (:7881) 已监听就绪");
             return Ok(());
         }
 
@@ -567,38 +567,51 @@ async fn get_service_status() -> ServiceStatusResult {
         })
 }
 
-fn check_firewall_7881(root: &Path) -> String {
+fn check_firewall_7881(_root: &Path) -> String {
     #[cfg(target_os = "windows")]
     {
-        let check_script = root.join("_checkfw.ps1");
-        let mut cmd = Command::new("powershell.exe");
-        if check_script.is_file() {
-            cmd.args([
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                &check_script.to_string_lossy(),
-            ]);
-        } else {
-            cmd.args([
-                "-NoProfile",
-                "-Command",
-                "$found=$false; foreach($r in Get-NetFirewallRule -Direction Inbound -Action Allow -Enabled True -ErrorAction SilentlyContinue){ $pf=$r|Get-NetFirewallPortFilter -ErrorAction SilentlyContinue; if($pf -and ($pf.Protocol -eq 'TCP' -or $pf.Protocol -eq '6') -and ($pf.LocalPort -contains '7881')){ $found=$true; break } }; if($found){'yes'}else{'no'}",
-            ]);
+        // 1. 极速路径（~80ms）：直接按规则名查 MoonVoice-LAN-7881，避免 PowerShell Get-NetFirewallRule 枚举全部规则耗时 40+ 秒
+        let mut fast = Command::new("netsh.exe");
+        fast.args([
+            "advfirewall",
+            "firewall",
+            "show",
+            "rule",
+            "name=MoonVoice-LAN-7881",
+        ]);
+        configure_hidden_command(&mut fast);
+        if let Ok(out) = fast.output() {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            let has_port = txt.contains("7881");
+            let is_enabled = txt.contains("Yes") || txt.contains("是");
+            let is_allow = txt.contains("Allow") || txt.contains("允许");
+            if has_port && is_enabled && is_allow {
+                return "yes".to_string();
+            }
         }
-        configure_hidden_command(&mut cmd);
-        if let Ok(output) = cmd.output() {
-            let result = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if result == "yes" || result == "yes-any" {
-                return result;
+
+        // 2. 兜底路径（~0.9s）：用 netsh 枚举全部入站规则，兼容用户自己或其他程序添加的 7881 放行规则
+        let mut all = Command::new("netsh.exe");
+        all.args(["advfirewall", "firewall", "show", "rule", "name=all", "dir=in"]);
+        configure_hidden_command(&mut all);
+        if let Ok(out) = all.output() {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            for block in txt.split("\r\n\r\n") {
+                if !block.contains("7881") {
+                    continue;
+                }
+                let has_tcp = block.contains("TCP");
+                let is_enabled = block.contains("Yes") || block.contains("是");
+                let is_allow = block.contains("Allow") || block.contains("允许");
+                if has_tcp && is_enabled && is_allow {
+                    return "yes".to_string();
+                }
             }
         }
         return "no".to_string();
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = root;
         "yes".to_string()
     }
 }
@@ -684,12 +697,28 @@ async fn start_voice_service(
         if START_CANCELLED.load(Ordering::SeqCst) {
             return Err("已手动终止启动".to_string());
         }
+        // 1. 先启动 :7881 控制台底座（秒级就绪，保证纯生图/图坊/酒馆连接不依赖语音模型）
+        spawn_and_wait_sidecar(&app, &root, lan_mode)?;
+        if START_CANCELLED.load(Ordering::SeqCst) {
+            stop_managed_sidecar();
+            return Err("已手动终止启动".to_string());
+        }
+        // 2. 检测本地是否存在语音模型：有模型再启动 :7870 语音推理；无模型则自动进入「仅底座运行」态
+        let scan = scan_voice_models_sync(root.to_string_lossy().to_string());
+        if scan.models.is_empty() {
+            emit_service_log(
+                &app,
+                "info",
+                "未检测到本地声音模型，已跳过语音推理后端 (:7870)，当前以「仅底座运行」模式服务酒馆与 ComfyUI 生图",
+            );
+            return Ok(probe_service_status());
+        }
         spawn_and_wait_backend(&app, &root)?;
         if START_CANCELLED.load(Ordering::SeqCst) {
             stop_managed_backend();
+            stop_managed_sidecar();
             return Err("已手动终止启动".to_string());
         }
-        spawn_and_wait_sidecar(&app, &root, lan_mode)?;
         Ok(probe_service_status())
     })
     .await
@@ -1515,6 +1544,8 @@ pub fn run() {
             comfy_plugins::resolve_comfy_launcher,
             comfy_plugins::launch_comfy_launcher,
             comfy_plugins::get_launcher_icon,
+            comfy_plugins::save_comfy_model_overrides,
+            comfy_plugins::fetch_comfy_loras,
             comfy_plugins::fetch_comfy_model_lists,
             packs::list_resource_packs,
             packs::toggle_resource_pack,

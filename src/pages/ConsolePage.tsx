@@ -77,10 +77,9 @@ export const ConsolePage: React.FC<ConsolePageProps> = ({
   const handlePopoutHeaderMouseDown = (e: React.MouseEvent<HTMLElement>) => {
     if (e.button !== 0) return;
     const target = e.target as HTMLElement | null;
-    if (target?.closest("button, input, select, textarea, a")) {
+    if (target?.closest("button, input, select, textarea, a, [data-no-drag='true']")) {
       return;
     }
-    e.preventDefault();
     try {
       void getCurrentWindow().startDragging();
     } catch {
@@ -93,6 +92,7 @@ export const ConsolePage: React.FC<ConsolePageProps> = ({
       <div className="h-screen w-screen bg-[#050507] text-[#FAFAFA] flex flex-col overflow-hidden select-none">
         {/* 极简可拖动日志独显顶栏 */}
         <header
+          data-tauri-drag-region
           onMouseDown={handlePopoutHeaderMouseDown}
           className="h-[38px] shrink-0 px-3 bg-[#0D0D0F] border-b border-white/[0.08] flex items-center justify-between gap-2 cursor-default"
         >

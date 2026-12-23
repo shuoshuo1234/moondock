@@ -56,6 +56,7 @@ import {
 } from "./lib/bootstrapService";
 import {
   getImageModelDownloadStatus,
+  syncModelPathOverridesToDisk,
   type ImageModelDownloadProgress,
 } from "./lib/imageModelsCatalog";
 import {
@@ -444,7 +445,7 @@ export function App() {
           ? prev
           : status
       );
-      if (status.backend_running && status.sidecar_running) {
+      if (status.sidecar_running) {
         setTtsState((prev) => (prev === "running" ? prev : "running"));
       } else if (!busyOpRef.current) {
         setTtsState((prev) => (prev === "stopped" ? prev : "stopped"));
@@ -487,6 +488,12 @@ export function App() {
     }, 6000);
     return () => window.clearInterval(timer);
   }, [syncComfyStatus]);
+
+  // 启动或切换目录时将月坞已保存的模型路径覆盖同步落盘，供侧车与酒馆共享
+  useEffect(() => {
+    if (!voiceRootDir.trim()) return;
+    void syncModelPathOverridesToDisk(voiceRootDir);
+  }, [voiceRootDir]);
 
   // 一旦检测到 ComfyUI 已连接且尚未记录本地目录，自动从本机运行进程反查 ComfyUI 根目录
   useEffect(() => {
@@ -618,7 +625,7 @@ export function App() {
       pushToast("error", msg);
       appendLog("comfy", "error", `[ComfyUI] ${msg}`);
     } finally {
-      window.setTimeout(() => setLaunchingComfy(false), 1200);
+      window.setTimeout(() => setLaunchingComfy(false), 600);
     }
   }, [
     launchingComfy,
@@ -1690,9 +1697,7 @@ export function App() {
       const { invoke } = await import("@tauri-apps/api/core");
       const status = await invoke<ServiceStatusResult>("stop_voice_service");
       setServiceStatus(status);
-      setTtsState(
-        status.backend_running && status.sidecar_running ? "running" : "stopped"
-      );
+      setTtsState(status.sidecar_running ? "running" : "stopped");
       pushToast("info", "已终止并停止月坞服务");
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1716,9 +1721,7 @@ export function App() {
         const { invoke } = await import("@tauri-apps/api/core");
         const status = await invoke<ServiceStatusResult>("stop_voice_service");
         setServiceStatus(status);
-        setTtsState(
-          status.backend_running && status.sidecar_running ? "running" : "stopped"
-        );
+        setTtsState(status.sidecar_running ? "running" : "stopped");
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setServiceError(`停止服务失败：${msg}`);
@@ -1740,9 +1743,13 @@ export function App() {
         autoFirewall,
       });
       setServiceStatus(status);
-      setTtsState(
-        status.backend_running && status.sidecar_running ? "running" : "stopped"
-      );
+      setTtsState(status.sidecar_running ? "running" : "stopped");
+      if (status.sidecar_running && !status.backend_running) {
+        pushToast(
+          "info",
+          "未检测到语音模型，已启动控制台底座，可直接连接酒馆与 ComfyUI 生图"
+        );
+      }
       void refreshVoiceModels();
       void invoke<string>("check_firewall_status", { rootDir: voiceRootDir })
         .then((res) => setFirewallAllowed(res === "yes" || res === "yes-any"))
@@ -2339,7 +2346,7 @@ export function App() {
               )}
               {activeTab === "support" && (
                 <SupportPage
-                  appVersion={updaterState?.shell_version || "0.1.7"}
+                  appVersion={updaterState?.shell_version || "0.1.8"}
                   backendRunning={serviceStatus.backend_running}
                   sidecarRunning={serviceStatus.sidecar_running}
                   comfyConnected={comfyConnected}
@@ -2400,7 +2407,7 @@ export function App() {
           ttsPort={SIDECAR_PORT}
           comfyConnected={comfyConnected}
           comfyLauncherConfigured={Boolean(comfyLauncherPath.trim())}
-          appVersion={updaterState?.shell_version || "0.1.7"}
+          appVersion={updaterState?.shell_version || "0.1.8"}
           updateBadge={updateBadge}
           updateStatusLabel={updateStatusLabel}
           checkingUpdates={updateBusy === "checking"}

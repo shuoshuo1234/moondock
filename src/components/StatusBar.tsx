@@ -64,7 +64,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   ttsPort,
   comfyConnected,
   comfyLauncherConfigured = false,
-  appVersion = "0.1.7",
+  appVersion = "0.1.8",
   updateBadge = null,
   updateStatusLabel = "",
   checkingUpdates = false,
@@ -160,9 +160,11 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       return {
         id: "tts",
         label: "TTS",
-        tone: "red",
-        title: "未检测到声音模型",
-        detail: "本地模型目录为空，还没下载或放入声音大模型。",
+        tone: sidecarRunning ? "amber" : "red",
+        title: sidecarRunning ? "未下载声音模型（不影响生图）" : "未检测到声音模型",
+        detail: sidecarRunning
+          ? "控制台底座已正常运行，可正常连接酒馆与 ComfyUI 生图；如需语音合成，补全声音模型即可。"
+          : "本地模型目录为空，还没下载或放入声音大模型（若仅使用生图，也可直接点「启动月坞」仅启底座）。",
         fix: "解决办法：去「总览」点「2. 声音模型 → 一键下载」，或把模型文件直接拖进窗口。",
         targetTab: "dashboard",
       };
@@ -207,7 +209,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       tone: "amber",
       title: `TTS 已就绪待命（找到 ${voiceModelsCount} 个模型）`,
       detail: "本地声音模型已就位，等待控制台底座启动后自动转绿。",
-      fix: "解决办法：去「总览」点击「启动服务」开启控制台底座。",
+      fix: "解决办法：去「总览」点击「启动月坞」开启服务。",
       targetTab: "dashboard",
     };
   })();

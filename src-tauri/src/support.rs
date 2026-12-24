@@ -184,11 +184,108 @@ fn validate_https_url(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-fn is_github_public_url(url: &str) -> bool {
+pub(crate) fn is_domestic_direct_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("https://www.modelscope.cn/")
+        || lower.starts_with("https://modelscope.cn/")
+        || lower.starts_with("https://hf-mirror.com/")
+        || lower.starts_with("https://www.hf-mirror.com/")
+        || lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("http://localhost")
+}
+
+pub(crate) fn is_github_public_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     lower.starts_with("https://github.com/")
         || lower.starts_with("https://raw.githubusercontent.com/")
         || lower.starts_with("https://objects.githubusercontent.com/")
+        || lower.starts_with("https://api.github.com/")
+}
+
+pub(crate) fn apply_curl_proxy_args(cmd: &mut Command, url: &str, effective_proxy: Option<&str>) {
+    if is_domestic_direct_url(url) {
+        cmd.args(["--noproxy", "*"]);
+    } else if let Some(px) = effective_proxy {
+        cmd.args(["--proxy", px]);
+    }
+}
+
+pub(crate) fn label_for_direct_url(url: &str, has_proxy: bool) -> String {
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("https://www.modelscope.cn/") || lower.starts_with("https://modelscope.cn/")
+    {
+        "魔搭国内直连".to_string()
+    } else if lower.starts_with("https://hf-mirror.com/")
+        || lower.starts_with("https://www.hf-mirror.com/")
+    {
+        "HF 国内镜像".to_string()
+    } else if is_github_public_url(&lower) {
+        if has_proxy {
+            "GitHub 代理直连".to_string()
+        } else {
+            "GitHub 直连".to_string()
+        }
+    } else {
+        "直连下载".to_string()
+    }
+}
+
+pub(crate) fn build_public_candidates_smart(
+    primary_url: &str,
+    fallback_urls: &[String],
+    mirror_prefixes: &[String],
+    allow_direct_fallback: bool,
+    has_proxy: bool,
+) -> Result<Vec<(String, String)>, String> {
+    let valid_primary = validate_https_url(primary_url)?;
+    let mut source_urls = vec![valid_primary];
+    for fb in fallback_urls {
+        if let Ok(v) = validate_https_url(fb) {
+            if !source_urls.iter().any(|x| x == &v) {
+                source_urls.push(v);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    for raw in source_urls {
+        if is_github_public_url(&raw) {
+            // 有系统/手动代理时，优先走 GitHub 代理直连，绕开经常限速的 gh-proxy
+            if has_proxy && allow_direct_fallback && seen.insert(raw.clone()) {
+                out.push((label_for_direct_url(&raw, true), raw.clone()));
+            }
+            for raw_prefix in mirror_prefixes {
+                let trimmed = raw_prefix.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(mut prefix) = validate_https_url(trimmed) else {
+                    continue;
+                };
+                if !prefix.ends_with('/') {
+                    prefix.push('/');
+                }
+                let candidate = format!("{}{}", prefix, raw);
+                if seen.insert(candidate.clone()) {
+                    let label = prefix
+                        .trim_start_matches("https://")
+                        .trim_start_matches("http://")
+                        .trim_end_matches('/')
+                        .to_string();
+                    out.push((label, candidate));
+                }
+            }
+            if !has_proxy && (allow_direct_fallback || out.is_empty()) && seen.insert(raw.clone()) {
+                out.push((label_for_direct_url(&raw, false), raw));
+            }
+        } else if seen.insert(raw.clone()) {
+            out.push((label_for_direct_url(&raw, has_proxy), raw));
+        }
+    }
+
+    Ok(out)
 }
 
 pub(crate) fn build_public_candidates(
@@ -196,38 +293,8 @@ pub(crate) fn build_public_candidates(
     mirror_prefixes: &[String],
     allow_direct_fallback: bool,
 ) -> Result<Vec<(String, String)>, String> {
-    let valid_raw = validate_https_url(raw_url)?;
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-
-    if is_github_public_url(&valid_raw) {
-        for raw_prefix in mirror_prefixes {
-            let trimmed = raw_prefix.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let Ok(mut prefix) = validate_https_url(trimmed) else {
-                continue;
-            };
-            if !prefix.ends_with('/') {
-                prefix.push('/');
-            }
-            let candidate = format!("{}{}", prefix, valid_raw);
-            if seen.insert(candidate.clone()) {
-                let label = prefix
-                    .trim_start_matches("https://")
-                    .trim_start_matches("http://")
-                    .trim_end_matches('/')
-                    .to_string();
-                out.push((label, candidate));
-            }
-        }
-    }
-
-    if (allow_direct_fallback || out.is_empty()) && seen.insert(valid_raw.clone()) {
-        out.push(("GitHub 直连".to_string(), valid_raw));
-    }
-    Ok(out)
+    let has_proxy = resolve_effective_proxy(None).is_some();
+    build_public_candidates_smart(raw_url, &[], mirror_prefixes, allow_direct_fallback, has_proxy)
 }
 
 fn validate_repo_slug(repo: &str) -> Result<String, String> {
@@ -328,9 +395,7 @@ fn curl_request_bytes_once(
     for (k, v) in headers {
         cmd.args(["-H", &format!("{}: {}", k, v)]);
     }
-    if let Some(px) = effective_proxy {
-        cmd.args(["--proxy", px]);
-    }
+    apply_curl_proxy_args(&mut cmd, url, effective_proxy);
     if body_json.is_some() {
         cmd.args(["--data-binary", "@-"]);
     }

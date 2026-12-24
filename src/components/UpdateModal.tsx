@@ -10,6 +10,7 @@ import {
   Monitor,
   Server,
   ChevronDown,
+  RefreshCw,
 } from "lucide-react";
 import { formatBytes } from "../lib/voiceService";
 import type {
@@ -50,6 +51,7 @@ interface UpdateModalProps {
     | "upgrading_shell";
   updateNotice: { type: "info" | "success" | "error"; text: string } | null;
   onConfirmUpgrade: () => void;
+  onSwitchChannel?: () => void;
   onClose: () => void;
 }
 
@@ -61,11 +63,12 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   updateBusy,
   updateNotice,
   onConfirmUpgrade,
+  onSwitchChannel,
   onClose,
 }) => {
   const busy = updateBusy !== "idle";
   const pending = updaterState?.state.pending_update ?? null;
-  const shellVersion = updaterState?.shell_version ?? updateCheck?.shell_current ?? "0.1.9";
+  const shellVersion = updaterState?.shell_version ?? updateCheck?.shell_current ?? "0.1.10";
   const shellLatest = updateCheck?.shell_latest ?? updateCheck?.manifest?.shell?.version ?? null;
 
   // 智能截取跨版本更新日志：相邻版本只展示当前最新；跨版本（2+ 个版本）则默认展开最新、折叠中间历史版本
@@ -310,11 +313,34 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 style={{ width: `${progressPct ?? 35}%` }}
               />
             </div>
-            {updateProgress.mirror_label && (
-              <div className="text-[10px] font-mono text-zinc-500">
-                当前通道：{updateProgress.mirror_label}
+            <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono text-zinc-500">
+              <div className="flex items-center gap-2 min-w-0">
+                {updateProgress.mirror_label && (
+                  <span className="truncate">
+                    当前通道：{updateProgress.mirror_label}
+                  </span>
+                )}
+                {typeof updateProgress.speed_bps === "number" &&
+                  updateProgress.speed_bps > 0 && (
+                    <span className="text-emerald-400/90 shrink-0">
+                      {formatBytes(updateProgress.speed_bps)}/s
+                    </span>
+                  )}
               </div>
-            )}
+              {updateProgress.phase === "downloading" &&
+                updateProgress.can_switch_channel &&
+                onSwitchChannel && (
+                  <button
+                    type="button"
+                    onClick={onSwitchChannel}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-[10px] font-sans text-zinc-300 hover:text-zinc-100 transition-colors shrink-0 cursor-pointer"
+                    title="保留已下载进度，立即切换到下一个下载通道"
+                  >
+                    <RefreshCw className="w-2.5 h-2.5" />
+                    <span>换个通道</span>
+                  </button>
+                )}
+            </div>
           </div>
         )}
 

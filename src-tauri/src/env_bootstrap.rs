@@ -23,6 +23,8 @@ pub struct BootstrapComponent {
     pub label: String,
     pub url: String,
     #[serde(default)]
+    pub fallback_urls: Vec<String>,
+    #[serde(default)]
     pub size: u64,
     pub sha256: String,
     pub target_dir: String,
@@ -209,9 +211,14 @@ fn download_resumable_component(
     cancel_flag: &Arc<AtomicBool>,
 ) -> Result<u64, String> {
     let valid_url = validate_https_url(&comp.url)?;
-    let candidates =
-        crate::support::build_public_candidates(&valid_url, mirror_prefixes, allow_direct_fallback)?;
     let effective_proxy = crate::support::resolve_effective_proxy(proxy_url);
+    let candidates = crate::support::build_public_candidates_smart(
+        &valid_url,
+        &comp.fallback_urls,
+        mirror_prefixes,
+        allow_direct_fallback,
+        effective_proxy.is_some(),
+    )?;
     let mut errors: Vec<String> = Vec::new();
 
     for (label, cand_url) in candidates {
@@ -229,20 +236,18 @@ fn download_resumable_component(
             "--max-redirs",
             "10",
             "--connect-timeout",
-            "20",
+            "15",
             "--speed-limit",
-            "8192",
+            "122880",
             "--speed-time",
-            "35",
+            "12",
             "--ssl-no-revoke",
             "-A",
             "MoonDock/0.1",
             "-o",
         ]);
         cmd.arg(part_path);
-        if let Some(ref p) = effective_proxy {
-            cmd.args(["-x", p]);
-        }
+        crate::support::apply_curl_proxy_args(&mut cmd, &cand_url, effective_proxy.as_deref());
         cmd.arg(&cand_url)
             .stdout(Stdio::null())
             .stderr(Stdio::piped());

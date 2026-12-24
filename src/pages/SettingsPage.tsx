@@ -161,7 +161,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   const pending = updaterState?.state.pending_update ?? null;
   const lastBackup = updaterState?.state.last_backup ?? null;
-  const shellVersion = updaterState?.shell_version ?? "0.1.9";
+  const shellVersion = updaterState?.shell_version ?? "0.1.10";
   const sidecarCurrent = updaterState?.state.applied_sidecar_version ?? null;
   const runtimeCurrent = updaterState?.state.applied_runtime_version ?? null;
 

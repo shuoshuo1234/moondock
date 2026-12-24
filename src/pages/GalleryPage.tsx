@@ -230,14 +230,26 @@ export const GalleryPage: React.FC<GalleryPageProps> = ({
       const res = await fetch(`${base}/library/bangumi/inspect`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: q }),
+        body: JSON.stringify({ query_or_url: q }),
       });
       if (!res.ok) {
-        throw new Error(await res.text().catch(() => `HTTP ${res.status}`));
+        const errText = await res.text().catch(() => `HTTP ${res.status}`);
+        let detail = errText;
+        try {
+          const parsed = JSON.parse(errText);
+          if (parsed?.detail) detail = String(parsed.detail);
+        } catch {
+          // ignore
+        }
+        throw new Error(detail);
       }
       const info = await res.json();
-      const targetFolder = info?.suggested_folder || info?.subject_name || "Bangumi采集";
-      const chars = Array.isArray(info?.characters) ? info.characters : [];
+      const targetFolder = info?.folder_name || info?.suggested_folder || info?.subject_name || "Bangumi采集";
+      const chars = Array.isArray(info?.items)
+        ? info.items
+        : Array.isArray(info?.characters)
+        ? info.characters
+        : [];
       if (chars.length === 0) {
         setCollectHint("已解析链接，但未找到可采集的角色条目");
         return;
@@ -247,13 +259,21 @@ export const GalleryPage: React.FC<GalleryPageProps> = ({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           folder_name: targetFolder,
-          characters: chars,
+          items: chars,
           auto_matting: true,
           normalize_3_4: true,
         }),
       });
       if (!importRes.ok) {
-        throw new Error(await importRes.text().catch(() => `HTTP ${importRes.status}`));
+        const errText = await importRes.text().catch(() => `HTTP ${importRes.status}`);
+        let detail = errText;
+        try {
+          const parsed = JSON.parse(errText);
+          if (parsed?.detail) detail = String(parsed.detail);
+        } catch {
+          // ignore
+        }
+        throw new Error(detail);
       }
       setCollectHint(`已提交采集任务（${chars.length} 个角色 → ${targetFolder}），正在后台抓取...`);
       onAppendLog("tts", "info", `[图坊] 开始采集 ${targetFolder}（${chars.length} 个角色）`);
@@ -263,7 +283,8 @@ export const GalleryPage: React.FC<GalleryPageProps> = ({
         await new Promise((r) => window.setTimeout(r, 1500));
         const stRes = await fetch(`${base}/library/bangumi/status`).catch(() => null);
         if (!stRes || !stRes.ok) continue;
-        const st = await stRes.json();
+        const rawSt = await stRes.json();
+        const st = rawSt?.job || rawSt;
         if (!st?.running) {
           setCollectHint(
             st?.error ? `采集结束（提示：${st.error}）` : `采集完成，已刷新图坊`
@@ -272,7 +293,7 @@ export const GalleryPage: React.FC<GalleryPageProps> = ({
           break;
         }
         setCollectHint(
-          `采集中 ${st.done ?? 0}/${st.total ?? chars.length}：${st.current || ""}`
+          `采集中 ${st.done ?? 0}/${st.total ?? chars.length}：${st.current_char || st.current || ""}`
         );
       }
     } catch (err) {

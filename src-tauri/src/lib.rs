@@ -1577,6 +1577,7 @@ pub fn run() {
             updater::apply_staged_update,
             updater::rollback_last_update,
             updater::clear_update_cache,
+            updater::skip_current_update_channel,
             updater::upgrade_shell_exe,
             updater::check_portable_relocation,
             updater::pick_existing_install_dir,

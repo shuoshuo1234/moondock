@@ -8,9 +8,19 @@ use std::fs::{self, File};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
+
+static SKIP_CHANNEL_FLAG: OnceLock<AtomicBool> = OnceLock::new();
+
+fn skip_channel_flag() -> &'static AtomicBool {
+    SKIP_CHANNEL_FLAG.get_or_init(|| AtomicBool::new(false))
+}
+
+const SKIP_CHANNEL_ERR: &str = "__SKIP_CHANNEL__";
 
 const UPDATES_DIR_NAME: &str = ".updates";
 const STATE_FILE_NAME: &str = "state.json";
@@ -193,6 +203,8 @@ pub struct ManifestShellInfo {
     #[serde(default)]
     pub download_url: Option<String>,
     #[serde(default)]
+    pub fallback_urls: Vec<String>,
+    #[serde(default)]
     pub sha256: Option<String>,
     #[serde(default)]
     pub size: Option<u64>,
@@ -202,6 +214,8 @@ pub struct ManifestShellInfo {
 pub struct ManifestFileEntry {
     pub path: String,
     pub url: String,
+    #[serde(default)]
+    pub fallback_urls: Vec<String>,
     #[serde(default)]
     pub size: u64,
     pub sha256: String,
@@ -262,6 +276,8 @@ pub struct UpdateFileDiff {
     pub layer: String,
     pub path: String,
     pub url: String,
+    #[serde(default)]
+    pub fallback_urls: Vec<String>,
     pub size: u64,
     pub expected_sha256: String,
     pub local_sha256: Option<String>,
@@ -277,6 +293,8 @@ pub struct UpdateCheckResult {
     pub shell_update_available: bool,
     pub shell_release_url: Option<String>,
     pub shell_download_url: Option<String>,
+    #[serde(default)]
+    pub shell_fallback_urls: Vec<String>,
     pub shell_sha256: Option<String>,
     pub shell_size: Option<u64>,
     pub sidecar_current: Option<String>,
@@ -359,6 +377,8 @@ struct UpdateProgressEvent {
     file_total_bytes: u64,
     overall_downloaded_bytes: u64,
     overall_total_bytes: u64,
+    speed_bps: u64,
+    can_switch_channel: bool,
     mirror_label: String,
     message: String,
 }
@@ -476,52 +496,30 @@ fn validate_download_url(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-fn is_github_url(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    lower.starts_with("https://github.com/")
-        || lower.starts_with("https://raw.githubusercontent.com/")
-        || lower.starts_with("https://objects.githubusercontent.com/")
-        || lower.starts_with("https://api.github.com/")
+fn build_candidate_urls_smart(
+    raw_url: &str,
+    fallback_urls: &[String],
+    mirror_prefixes: &[String],
+    allow_direct_fallback: bool,
+    has_proxy: bool,
+) -> Result<Vec<(String, String)>, String> {
+    let valid_raw = validate_download_url(raw_url)?;
+    crate::support::build_public_candidates_smart(
+        &valid_raw,
+        fallback_urls,
+        mirror_prefixes,
+        allow_direct_fallback,
+        has_proxy,
+    )
 }
 
+#[cfg(test)]
 fn build_candidate_urls(
     raw_url: &str,
     mirror_prefixes: &[String],
     allow_direct_fallback: bool,
 ) -> Result<Vec<(String, String)>, String> {
-    let valid_raw = validate_download_url(raw_url)?;
-    let mut out: Vec<(String, String)> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-
-    if is_github_url(&valid_raw) {
-        for raw_prefix in mirror_prefixes {
-            let trimmed = raw_prefix.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let Ok(mut prefix) = validate_download_url(trimmed) else {
-                continue;
-            };
-            if !prefix.ends_with('/') {
-                prefix.push('/');
-            }
-            let candidate = format!("{}{}", prefix, valid_raw);
-            if seen.insert(candidate.clone()) {
-                let label = prefix
-                    .trim_start_matches("https://")
-                    .trim_start_matches("http://")
-                    .trim_end_matches('/')
-                    .to_string();
-                out.push((label, candidate));
-            }
-        }
-    }
-
-    if (allow_direct_fallback || out.is_empty()) && seen.insert(valid_raw.clone()) {
-        out.push(("GitHub 直连".to_string(), valid_raw));
-    }
-
-    Ok(out)
+    build_candidate_urls_smart(raw_url, &[], mirror_prefixes, allow_direct_fallback, false)
 }
 
 fn parse_semver(v: &str) -> Vec<u64> {
@@ -606,27 +604,14 @@ fn emit_progress(app: &AppHandle, event: UpdateProgressEvent) {
     let _ = app.emit("update-progress", event);
 }
 
-fn sanitize_proxy(proxy: Option<&str>) -> Option<String> {
-    let p = proxy?.trim();
-    if p.is_empty() {
-        return None;
-    }
-    let lower = p.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("socks5://")
-    {
-        if !p.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Some(p.to_string());
-        }
-    }
-    None
-}
-
 fn fetch_url_text(url: &str, proxy: Option<&str>, timeout_secs: u64) -> Result<String, String> {
+    let effective_proxy = crate::support::resolve_effective_proxy(proxy);
     let mut cmd = Command::new("curl.exe");
     cmd.args([
         "-sS",
         "-L",
         "--fail",
+        "--ssl-no-revoke",
         "--connect-timeout",
         "10",
         "--max-time",
@@ -634,9 +619,7 @@ fn fetch_url_text(url: &str, proxy: Option<&str>, timeout_secs: u64) -> Result<S
         "-H",
         "Cache-Control: no-cache",
     ]);
-    if let Some(px) = sanitize_proxy(proxy) {
-        cmd.args(["--proxy", &px]);
-    }
+    crate::support::apply_curl_proxy_args(&mut cmd, url, effective_proxy.as_deref());
     cmd.args(["--url", url])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -662,7 +645,7 @@ fn download_file_resumable(
     url: &str,
     dest_path: &Path,
     expected_size: u64,
-    proxy: Option<&str>,
+    effective_proxy: Option<&str>,
     file_index: usize,
     total_files: usize,
     file_path_label: &str,
@@ -670,31 +653,33 @@ fn download_file_resumable(
     overall_total_bytes: u64,
     mirror_label: &str,
     resume: bool,
+    can_switch_channel: bool,
 ) -> Result<(), String> {
     if let Some(parent) = dest_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建暂存子目录失败: {}", e))?;
     }
+
+    skip_channel_flag().store(false, Ordering::SeqCst);
 
     let mut cmd = Command::new("curl.exe");
     cmd.args([
         "-sS",
         "-L",
         "--fail",
+        "--ssl-no-revoke",
         "--connect-timeout",
         "12",
         "--speed-limit",
-        "1024",
+        "122880",
         "--speed-time",
-        "25",
+        "12",
         "--max-time",
         "900",
     ]);
     if resume {
         cmd.args(["-C", "-"]);
     }
-    if let Some(px) = sanitize_proxy(proxy) {
-        cmd.args(["--proxy", &px]);
-    }
+    crate::support::apply_curl_proxy_args(&mut cmd, url, effective_proxy);
     cmd.arg("-o")
         .arg(dest_path)
         .args(["--url", url])
@@ -707,7 +692,17 @@ fn download_file_resumable(
         .map_err(|e| format!("启动 curl.exe 下载失败: {}", e))?;
 
     let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let mut last_bytes = fs::metadata(dest_path).map(|m| m.len()).unwrap_or(0);
+    let mut last_tick = Instant::now();
+    let mut smooth_speed: u64 = 0;
+
     loop {
+        if skip_channel_flag().swap(false, Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(SKIP_CHANNEL_ERR.to_string());
+        }
+
         match child.try_wait() {
             Ok(Some(status)) => {
                 if !status.success() {
@@ -734,6 +729,8 @@ fn download_file_resumable(
                         file_total_bytes: expected_size.max(final_size),
                         overall_downloaded_bytes: base_overall_downloaded.saturating_add(final_size),
                         overall_total_bytes,
+                        speed_bps: smooth_speed,
+                        can_switch_channel: false,
                         mirror_label: mirror_label.to_string(),
                         message: format!("已下载 {}", file_path_label),
                     },
@@ -741,8 +738,19 @@ fn download_file_resumable(
                 return Ok(());
             }
             Ok(None) => {
-                if last_emit.elapsed() >= Duration::from_millis(250) {
+                if last_emit.elapsed() >= Duration::from_millis(300) {
                     let cur = fs::metadata(dest_path).map(|m| m.len()).unwrap_or(0);
+                    let elapsed = last_tick.elapsed().as_secs_f64().max(0.1);
+                    let delta = cur.saturating_sub(last_bytes);
+                    let inst_speed = (delta as f64 / elapsed) as u64;
+                    smooth_speed = if smooth_speed == 0 {
+                        inst_speed
+                    } else {
+                        (smooth_speed * 6 + inst_speed * 4) / 10
+                    };
+                    last_bytes = cur;
+                    last_tick = Instant::now();
+
                     emit_progress(
                         app,
                         UpdateProgressEvent {
@@ -754,13 +762,15 @@ fn download_file_resumable(
                             file_total_bytes: expected_size,
                             overall_downloaded_bytes: base_overall_downloaded.saturating_add(cur),
                             overall_total_bytes,
+                            speed_bps: smooth_speed,
+                            can_switch_channel,
                             mirror_label: mirror_label.to_string(),
                             message: format!("正在通过 {} 下载 {}", mirror_label, file_path_label),
                         },
                     );
                     last_emit = Instant::now();
                 }
-                thread::sleep(Duration::from_millis(180));
+                thread::sleep(Duration::from_millis(120));
             }
             Err(e) => {
                 let _ = child.kill();
@@ -888,7 +898,7 @@ fn restore_files_from_backup(root: &Path, backup: &BackupRecord) -> Vec<String> 
 
 fn validate_and_collect_manifest_files(
     manifest: &UpdateManifest,
-) -> Result<Vec<(String, String, String, u64, String)>, String> {
+) -> Result<Vec<(String, String, String, Vec<String>, u64, String)>, String> {
     let mut items = Vec::new();
     let mut seen_paths = HashSet::new();
 
@@ -903,11 +913,24 @@ fn validate_and_collect_manifest_files(
             let clean_path = validate_update_path(layer_name, &f.path)?;
             let clean_hash = normalize_sha256(&f.sha256)?;
             let clean_url = validate_download_url(&f.url)?;
+            let mut clean_fallbacks = Vec::new();
+            for fb in &f.fallback_urls {
+                if let Ok(valid_fb) = validate_download_url(fb) {
+                    clean_fallbacks.push(valid_fb);
+                }
+            }
             let key = clean_path.to_ascii_lowercase();
             if !seen_paths.insert(key) {
                 return Err(format!("清单中存在重复文件路径: {}", clean_path));
             }
-            items.push((layer_name.to_string(), clean_path, clean_url, f.size, clean_hash));
+            items.push((
+                layer_name.to_string(),
+                clean_path,
+                clean_url,
+                clean_fallbacks,
+                f.size,
+                clean_hash,
+            ));
         }
     }
     Ok(items)
@@ -940,10 +963,13 @@ pub async fn check_for_updates(
             return Err(format!("MoonVoice 根目录不存在: {}", root.display()));
         }
 
-        let candidates = build_candidate_urls(
+        let effective_proxy = crate::support::resolve_effective_proxy(config.proxy_url.as_deref());
+        let candidates = build_candidate_urls_smart(
             &config.manifest_url,
+            &[],
             &config.mirror_prefixes,
             config.allow_direct_fallback,
+            effective_proxy.is_some(),
         )?;
         let mut last_err = String::new();
         let mut manifest_text = String::new();
@@ -961,6 +987,8 @@ pub async fn check_for_updates(
                     file_total_bytes: 0,
                     overall_downloaded_bytes: 0,
                     overall_total_bytes: 0,
+                    speed_bps: 0,
+                    can_switch_channel: false,
                     mirror_label: label.clone(),
                     message: format!("正在通过 {} 拉取更新清单...", label),
                 },
@@ -991,7 +1019,7 @@ pub async fn check_for_updates(
         let mut touches_sidecar = false;
         let mut touches_runtime = false;
 
-        for (layer, rel_path, url, size, expected_sha256) in entries {
+        for (layer, rel_path, url, fallback_urls, size, expected_sha256) in entries {
             let local_file = rel_to_path(&root, &rel_path);
             if !local_file.is_file() {
                 total_download_bytes = total_download_bytes.saturating_add(size);
@@ -1004,6 +1032,7 @@ pub async fn check_for_updates(
                     layer,
                     path: rel_path,
                     url,
+                    fallback_urls,
                     size,
                     expected_sha256,
                     local_sha256: None,
@@ -1026,6 +1055,7 @@ pub async fn check_for_updates(
                     layer,
                     path: rel_path,
                     url,
+                    fallback_urls,
                     size,
                     expected_sha256,
                     local_sha256: Some(local_hash),
@@ -1053,6 +1083,11 @@ pub async fn check_for_updates(
             .shell
             .as_ref()
             .and_then(|s| s.download_url.clone().filter(|u| !u.is_empty()));
+        let shell_fallback_urls = manifest
+            .shell
+            .as_ref()
+            .map(|s| s.fallback_urls.clone())
+            .unwrap_or_default();
         let shell_sha256 = manifest
             .shell
             .as_ref()
@@ -1078,6 +1113,7 @@ pub async fn check_for_updates(
             shell_update_available,
             shell_release_url,
             shell_download_url,
+            shell_fallback_urls,
             shell_sha256,
             shell_size,
             sidecar_current: state.applied_sidecar_version,
@@ -1111,10 +1147,10 @@ pub async fn stage_updates(
         }
 
         let entries = validate_and_collect_manifest_files(&manifest)?;
-        let mut needed: Vec<(String, String, String, u64, String)> = Vec::new();
+        let mut needed: Vec<(String, String, String, Vec<String>, u64, String)> = Vec::new();
         let mut total_bytes = 0u64;
 
-        for (layer, rel_path, url, size, expected_hash) in entries {
+        for (layer, rel_path, url, fallback_urls, size, expected_hash) in entries {
             let local_file = rel_to_path(&root, &rel_path);
             let up_to_date = if local_file.is_file() {
                 sha256_file(&local_file)
@@ -1125,7 +1161,7 @@ pub async fn stage_updates(
             };
             if !up_to_date {
                 total_bytes = total_bytes.saturating_add(size);
-                needed.push((layer, rel_path, url, size, expected_hash));
+                needed.push((layer, rel_path, url, fallback_urls, size, expected_hash));
             }
         }
 
@@ -1133,6 +1169,7 @@ pub async fn stage_updates(
             return Err("本地侧车与推理后端已是最新版本，无需下载".to_string());
         }
 
+        let effective_proxy = crate::support::resolve_effective_proxy(config.proxy_url.as_deref());
         let release_id = format!(
             "s-{}-r-{}-{}",
             manifest
@@ -1160,7 +1197,7 @@ pub async fn stage_updates(
         let mut touches_sidecar = false;
         let mut touches_runtime = false;
 
-        for (idx, (layer, rel_path, raw_url, expected_size, expected_hash)) in
+        for (idx, (layer, rel_path, raw_url, fallback_urls, expected_size, expected_hash)) in
             needed.into_iter().enumerate()
         {
             if layer == "sidecar" {
@@ -1191,16 +1228,20 @@ pub async fn stage_updates(
                 }
             }
 
-            let candidates = build_candidate_urls(
+            let candidates = build_candidate_urls_smart(
                 &raw_url,
+                &fallback_urls,
                 &config.mirror_prefixes,
                 config.allow_direct_fallback,
+                effective_proxy.is_some(),
             )?;
 
             let mut verified_ok = false;
             let mut last_err = String::new();
+            let cand_total = candidates.len();
 
-            for (label, candidate_url) in candidates {
+            for (cand_idx, (label, candidate_url)) in candidates.into_iter().enumerate() {
+                let can_switch = cand_idx + 1 < cand_total;
                 let existing_len = fs::metadata(&staged_path).map(|m| m.len()).unwrap_or(0);
                 let mut try_resume = existing_len > 0 && (expected_size == 0 || existing_len < expected_size);
                 if existing_len > 0 && !try_resume {
@@ -1212,7 +1253,7 @@ pub async fn stage_updates(
                     &candidate_url,
                     &staged_path,
                     expected_size,
-                    config.proxy_url.as_deref(),
+                    effective_proxy.as_deref(),
                     idx + 1,
                     total_files,
                     &rel_path,
@@ -1220,7 +1261,21 @@ pub async fn stage_updates(
                     total_bytes,
                     &label,
                     try_resume,
+                    can_switch,
                 );
+
+                // 用户主动点击「换个通道」：保留已下载进度直接切换下一个候选源
+                if let Err(ref e) = dl_res {
+                    if e == SKIP_CHANNEL_ERR {
+                        last_err = format!("{}: 已手动切换下一通道", label);
+                        emit_service_log(
+                            &app,
+                            "info",
+                            format!("[updater] {} 手动切换下载通道（跳过 {}，保留断点续传）", rel_path, label),
+                        );
+                        continue;
+                    }
+                }
 
                 // If resumed download failed (e.g. HTTP 416 or mirror ignores Range), retry clean once.
                 if dl_res.is_err() && try_resume {
@@ -1231,7 +1286,7 @@ pub async fn stage_updates(
                         &candidate_url,
                         &staged_path,
                         expected_size,
-                        config.proxy_url.as_deref(),
+                        effective_proxy.as_deref(),
                         idx + 1,
                         total_files,
                         &rel_path,
@@ -1239,10 +1294,15 @@ pub async fn stage_updates(
                         total_bytes,
                         &label,
                         try_resume,
+                        can_switch,
                     );
                 }
 
                 if let Err(e) = dl_res {
+                    if e == SKIP_CHANNEL_ERR {
+                        last_err = format!("{}: 已手动切换下一通道", label);
+                        continue;
+                    }
                     last_err = format!("{}: {}", label, e);
                     emit_service_log(
                         &app,
@@ -1263,6 +1323,8 @@ pub async fn stage_updates(
                         file_total_bytes: expected_size,
                         overall_downloaded_bytes: completed_bytes.saturating_add(expected_size),
                         overall_total_bytes: total_bytes,
+                        speed_bps: 0,
+                        can_switch_channel: false,
                         mirror_label: label.clone(),
                         message: format!("正在校验 SHA256: {}", rel_path),
                     },
@@ -1336,6 +1398,8 @@ pub async fn stage_updates(
                 file_total_bytes: 0,
                 overall_downloaded_bytes: completed_bytes,
                 overall_total_bytes: total_bytes.max(completed_bytes),
+                speed_bps: 0,
+                can_switch_channel: false,
                 mirror_label: String::new(),
                 message: "更新包已下载至暂存区并通过 SHA256 校验，等待应用".to_string(),
             },
@@ -1406,6 +1470,8 @@ pub async fn apply_staged_update(
                 file_total_bytes: 0,
                 overall_downloaded_bytes: 0,
                 overall_total_bytes: 0,
+                speed_bps: 0,
+                can_switch_channel: false,
                 mirror_label: String::new(),
                 message: if touches_runtime {
                     "正在停止服务并备份旧文件（L3 推理后端有变更）...".to_string()
@@ -1543,6 +1609,8 @@ pub async fn apply_staged_update(
                     file_total_bytes: 0,
                     overall_downloaded_bytes: 0,
                     overall_total_bytes: 0,
+                    speed_bps: 0,
+                    can_switch_channel: false,
                     mirror_label: String::new(),
                     message: "健康检查未通过，正在自动回滚至 .bak 备份...".to_string(),
                 },
@@ -1616,6 +1684,8 @@ pub async fn apply_staged_update(
                 file_total_bytes: 0,
                 overall_downloaded_bytes: 0,
                 overall_total_bytes: 0,
+                speed_bps: 0,
+                can_switch_channel: false,
                 mirror_label: String::new(),
                 message: success_msg.clone(),
             },
@@ -1722,10 +1792,17 @@ pub fn clear_update_cache(root_dir: String) -> Result<UpdaterStateResponse, Stri
 }
 
 #[tauri::command]
+pub fn skip_current_update_channel() -> Result<bool, String> {
+    skip_channel_flag().store(true, Ordering::SeqCst);
+    Ok(true)
+}
+
+#[tauri::command]
 pub async fn upgrade_shell_exe(
     app: AppHandle,
     config: UpdateConfig,
     download_url: String,
+    fallback_urls: Option<Vec<String>>,
     expected_sha256: Option<String>,
     expected_size: Option<u64>,
     target_version: Option<String>,
@@ -1745,12 +1822,15 @@ pub async fn upgrade_shell_exe(
             .parent()
             .ok_or_else(|| "无法定位程序所在目录".to_string())?;
 
-        let candidates = build_candidate_urls(
+        let effective_proxy = crate::support::resolve_effective_proxy(config.proxy_url.as_deref());
+        let fb_list = fallback_urls.unwrap_or_default();
+        let candidates = build_candidate_urls_smart(
             &download_url,
+            &fb_list,
             &config.mirror_prefixes,
             config.allow_direct_fallback,
+            effective_proxy.is_some(),
         )?;
-        let proxy = config.proxy_url.as_deref();
         let ver_label = target_version
             .as_deref()
             .map(|s| s.trim().trim_start_matches('v'))
@@ -1774,6 +1854,8 @@ pub async fn upgrade_shell_exe(
                 file_total_bytes: est_size,
                 overall_downloaded_bytes: 0,
                 overall_total_bytes: est_size,
+                speed_bps: 0,
+                can_switch_channel: candidates.len() > 1,
                 mirror_label: String::new(),
                 message: format!("正在下载 MoonDock v{} 主程序...", ver_label),
             },
@@ -1782,8 +1864,14 @@ pub async fn upgrade_shell_exe(
         let mut downloaded_ok = false;
         let mut used_mirror = String::new();
         let mut last_err = String::new();
-        for (mirror_label, cand_url) in &candidates {
-            let _ = fs::remove_file(&new_exe_path);
+        let cand_total = candidates.len();
+        for (cand_idx, (mirror_label, cand_url)) in candidates.iter().enumerate() {
+            let can_switch = cand_idx + 1 < cand_total;
+            let existing_len = fs::metadata(&new_exe_path).map(|m| m.len()).unwrap_or(0);
+            let mut try_resume = existing_len > 0 && (est_size == 0 || existing_len < est_size);
+            if existing_len > 0 && !try_resume {
+                let _ = fs::remove_file(&new_exe_path);
+            }
             emit_service_log(
                 &app_for_task,
                 "info",
@@ -1792,26 +1880,62 @@ pub async fn upgrade_shell_exe(
                     ver_label, mirror_label
                 ),
             );
-            match download_file_resumable(
+            let mut dl_res = download_file_resumable(
                 &app_for_task,
                 cand_url,
                 &new_exe_path,
                 est_size,
-                proxy,
+                effective_proxy.as_deref(),
                 1,
                 1,
                 "MoonDock.exe",
                 0,
                 est_size,
                 mirror_label,
-                false,
-            ) {
+                try_resume,
+                can_switch,
+            );
+            if let Err(ref e) = dl_res {
+                if e == SKIP_CHANNEL_ERR {
+                    last_err = format!("{} 已手动切换下一通道", mirror_label);
+                    emit_service_log(
+                        &app_for_task,
+                        "info",
+                        format!("[updater] 主程序下载手动切换下一通道（跳过 {}，保留断点续传）", mirror_label),
+                    );
+                    continue;
+                }
+            }
+            if dl_res.is_err() && try_resume {
+                let _ = fs::remove_file(&new_exe_path);
+                try_resume = false;
+                dl_res = download_file_resumable(
+                    &app_for_task,
+                    cand_url,
+                    &new_exe_path,
+                    est_size,
+                    effective_proxy.as_deref(),
+                    1,
+                    1,
+                    "MoonDock.exe",
+                    0,
+                    est_size,
+                    mirror_label,
+                    try_resume,
+                    can_switch,
+                );
+            }
+            match dl_res {
                 Ok(()) => {
                     downloaded_ok = true;
                     used_mirror = mirror_label.clone();
                     break;
                 }
                 Err(e) => {
+                    if e == SKIP_CHANNEL_ERR {
+                        last_err = format!("{} 已手动切换下一通道", mirror_label);
+                        continue;
+                    }
                     last_err = format!("{} 失败: {}", mirror_label, e);
                     emit_service_log(
                         &app_for_task,
@@ -1838,6 +1962,8 @@ pub async fn upgrade_shell_exe(
                 file_total_bytes: est_size,
                 overall_downloaded_bytes: est_size,
                 overall_total_bytes: est_size,
+                speed_bps: 0,
+                can_switch_channel: false,
                 mirror_label: used_mirror.clone(),
                 message: "正在校验新主程序完整性...".to_string(),
             },
@@ -1887,6 +2013,8 @@ pub async fn upgrade_shell_exe(
                 file_total_bytes: actual_size,
                 overall_downloaded_bytes: actual_size,
                 overall_total_bytes: actual_size,
+                speed_bps: 0,
+                can_switch_channel: false,
                 mirror_label: used_mirror.clone(),
                 message: format!("校验通过，正在替换并重启 MoonDock v{}...", ver_label),
             },

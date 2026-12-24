@@ -82,7 +82,15 @@ function walkFiles(dir, baseDir) {
   return results;
 }
 
-async function buildLayerEntries(rootDir, subDir, repo, tag, onlyFiles = null) {
+async function buildLayerEntries(
+  rootDir,
+  subDir,
+  repo,
+  tag,
+  onlyFiles = null,
+  modelscopeRepo = "",
+  modelscopeBranch = "master"
+) {
   const targetDir = path.join(rootDir, subDir);
   if (!fs.existsSync(targetDir)) return [];
 
@@ -103,12 +111,24 @@ async function buildLayerEntries(rootDir, subDir, repo, tag, onlyFiles = null) {
     const stat = fs.statSync(f.full);
     const sha256 = await sha256File(f.full);
     const assetName = path.basename(f.relPosix);
-    out.push({
-      path: f.relPosix,
-      url: `https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(assetName)}`,
-      size: stat.size,
-      sha256,
-    });
+    const ghUrl = `https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(assetName)}`;
+    if (modelscopeRepo) {
+      const msUrl = `https://www.modelscope.cn/models/${modelscopeRepo}/resolve/${modelscopeBranch}/releases/${tag}/${encodeURIComponent(assetName)}`;
+      out.push({
+        path: f.relPosix,
+        url: msUrl,
+        fallback_urls: [ghUrl],
+        size: stat.size,
+        sha256,
+      });
+    } else {
+      out.push({
+        path: f.relPosix,
+        url: ghUrl,
+        size: stat.size,
+        sha256,
+      });
+    }
   }
   return out;
 }
@@ -136,9 +156,27 @@ async function main() {
 
   const sidecarTag = args["sidecar-tag"] || tag;
   const runtimeTag = args["runtime-tag"] || tag;
-  const sidecarFiles = await buildLayerEntries(rootDir, "sidecar", repo, sidecarTag, sidecarOnly);
+  const modelscopeRepo = String(args["modelscope-repo"] || "").trim().replace(/^\/+|\/+$/g, "");
+  const modelscopeBranch = String(args["modelscope-branch"] || "master").trim() || "master";
+  const sidecarFiles = await buildLayerEntries(
+    rootDir,
+    "sidecar",
+    repo,
+    sidecarTag,
+    sidecarOnly,
+    modelscopeRepo,
+    modelscopeBranch
+  );
   const runtimeFiles = includeRuntime || runtimeOnly
-    ? await buildLayerEntries(rootDir, path.join("backend", "runtime"), repo, runtimeTag, runtimeOnly)
+    ? await buildLayerEntries(
+        rootDir,
+        path.join("backend", "runtime"),
+        repo,
+        runtimeTag,
+        runtimeOnly,
+        modelscopeRepo,
+        modelscopeBranch
+      )
     : [];
 
   const shellExePath = args["shell-exe"] || "";
@@ -163,6 +201,12 @@ async function main() {
     }
   }
 
+  const shellAssetName = args["shell-asset"] || "MoonDock.exe";
+  const shellGhUrl = `https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(shellAssetName)}`;
+  const shellMsUrl = modelscopeRepo
+    ? `https://www.modelscope.cn/models/${modelscopeRepo}/resolve/${modelscopeBranch}/releases/${tag}/${encodeURIComponent(shellAssetName)}`
+    : "";
+
   const manifest = {
     schema_version: 1,
     generated_at: new Date().toISOString(),
@@ -174,9 +218,8 @@ async function main() {
       version: args["shell-version"] || "0.1.0",
       min_supported: args["min-shell"] || "0.1.0",
       release_url: `https://github.com/${repo}/releases/tag/${tag}`,
-      download_url: args["shell-asset"]
-        ? `https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(args["shell-asset"])}`
-        : `https://github.com/${repo}/releases/download/${tag}/MoonDock.exe`,
+      download_url: shellMsUrl || shellGhUrl,
+      ...(shellMsUrl ? { fallback_urls: [shellGhUrl] } : {}),
       ...(shellSize !== null ? { size: shellSize } : {}),
       ...(shellSha256 ? { sha256: shellSha256 } : {}),
     },

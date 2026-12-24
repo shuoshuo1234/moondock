@@ -21,6 +21,7 @@ export interface ManifestShellInfo {
   min_supported?: string | null;
   release_url?: string | null;
   download_url?: string | null;
+  fallback_urls?: string[];
   sha256?: string | null;
   size?: number | null;
 }
@@ -28,6 +29,7 @@ export interface ManifestShellInfo {
 export interface ManifestFileEntry {
   path: string;
   url: string;
+  fallback_urls?: string[];
   size: number;
   sha256: string;
 }
@@ -62,6 +64,7 @@ export interface UpdateFileDiff {
   layer: "sidecar" | "runtime" | string;
   path: string;
   url: string;
+  fallback_urls?: string[];
   size: number;
   expected_sha256: string;
   local_sha256: string | null;
@@ -76,6 +79,7 @@ export interface UpdateCheckResult {
   shell_update_available: boolean;
   shell_release_url: string | null;
   shell_download_url?: string | null;
+  shell_fallback_urls?: string[];
   shell_sha256?: string | null;
   shell_size?: number | null;
   sidecar_current: string | null;
@@ -160,6 +164,8 @@ export interface UpdateProgressEvent {
   file_total_bytes: number;
   overall_downloaded_bytes: number;
   overall_total_bytes: number;
+  speed_bps?: number;
+  can_switch_channel?: boolean;
   mirror_label: string;
   message: string;
 }

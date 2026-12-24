@@ -1188,6 +1188,10 @@ export function App() {
       const msg = await invoke<string>("upgrade_shell_exe", {
         config: toRustUpdateConfig(updateConfig),
         downloadUrl: dlUrl,
+        fallbackUrls:
+          updateCheck.shell_fallback_urls && updateCheck.shell_fallback_urls.length > 0
+            ? updateCheck.shell_fallback_urls
+            : updateCheck.manifest?.shell?.fallback_urls ?? [],
         expectedSha256:
           updateCheck.shell_sha256 ||
           updateCheck.manifest?.shell?.sha256 ||
@@ -1208,6 +1212,16 @@ export function App() {
       appendLog("tts", "error", `[updater] 桌面端升级失败: ${msg}`);
       busyOpRef.current = false;
       setUpdateBusy("idle");
+    }
+  };
+
+  const handleSwitchUpdateChannel = async () => {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("skip_current_update_channel");
+      pushToast("info", "正在保留进度并切换到下一个下载通道...");
+    } catch {
+      // ignore
     }
   };
 
@@ -2486,7 +2500,7 @@ export function App() {
               )}
               {activeTab === "support" && (
                 <SupportPage
-                  appVersion={updaterState?.shell_version || "0.1.9"}
+                  appVersion={updaterState?.shell_version || "0.1.10"}
                   backendRunning={serviceStatus.backend_running}
                   sidecarRunning={serviceStatus.sidecar_running}
                   comfyConnected={comfyConnected}
@@ -2547,7 +2561,7 @@ export function App() {
           ttsPort={SIDECAR_PORT}
           comfyConnected={comfyConnected}
           comfyLauncherConfigured={Boolean(comfyLauncherPath.trim())}
-          appVersion={updaterState?.shell_version || "0.1.9"}
+          appVersion={updaterState?.shell_version || "0.1.10"}
           updateBadge={updateBadge}
           updateStatusLabel={updateStatusLabel}
           checkingUpdates={updateBusy === "checking"}
@@ -2575,6 +2589,7 @@ export function App() {
         updateBusy={updateBusy}
         updateNotice={updateNotice}
         onConfirmUpgrade={() => void handleUnifiedUpgrade()}
+        onSwitchChannel={() => void handleSwitchUpdateChannel()}
         onClose={() => setUpdateModalOpen(false)}
       />
       <FeatureMailboxModal

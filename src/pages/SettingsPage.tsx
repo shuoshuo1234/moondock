@@ -101,6 +101,68 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   const [autoStart, setAutoStart] = useState(false);
   const [dataDir, setDataDir] = useState(voiceRootDir || "E:\\C\\MoonVoice");
+  const [backupBusy, setBackupBusy] = useState<"idle" | "export" | "restore">("idle");
+  const [backupNotice, setBackupNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  const handleExportPersonalBackup = async () => {
+    if (backupBusy !== "idle") return;
+    setBackupBusy("export");
+    setBackupNotice(null);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<{ output_path: string; size_bytes: number; file_count: number }>(
+        "export_personal_backup",
+        { rootDir: dataDir }
+      );
+      setBackupNotice({
+        type: "success",
+        text: `已导出个人换机备份（${res.file_count} 个文件，${formatBytes(res.size_bytes)}）至：${res.output_path}`,
+      });
+    } catch (err) {
+      setBackupNotice({
+        type: "error",
+        text: `导出换机备份失败：${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setBackupBusy("idle");
+    }
+  };
+
+  const handleRestorePersonalBackup = async () => {
+    if (backupBusy !== "idle") return;
+    if (ttsRunning) {
+      setBackupNotice({
+        type: "error",
+        text: "请先在「总览」停止月坞服务，再执行换机备份还原。",
+      });
+      return;
+    }
+    setBackupBusy("restore");
+    setBackupNotice(null);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const picked = await invoke<string | null>("pick_personal_backup_file");
+      if (!picked) {
+        setBackupBusy("idle");
+        return;
+      }
+      const res = await invoke<{ restored_files: number; backup_path: string }>(
+        "restore_personal_backup",
+        { rootDir: dataDir, backupZipPath: picked }
+      );
+      setBackupNotice({
+        type: "success",
+        text: `已从备份还原 ${res.restored_files} 个个人数据文件，刷新图坊/声坊即可查看。`,
+      });
+    } catch (err) {
+      setBackupNotice({
+        type: "error",
+        text: `还原失败：${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setBackupBusy("idle");
+    }
+  };
   const [port, setPort] = useState("7881");
   const [lanEnabled, setLanEnabled] = useState(true);
   const [mirror, setMirror] = useState("modelscope");
@@ -161,7 +223,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   const pending = updaterState?.state.pending_update ?? null;
   const lastBackup = updaterState?.state.last_backup ?? null;
-  const shellVersion = updaterState?.shell_version ?? "0.1.10";
+  const shellVersion = updaterState?.shell_version ?? "0.1.11";
   const sidecarCurrent = updaterState?.state.applied_sidecar_version ?? null;
   const runtimeCurrent = updaterState?.state.applied_runtime_version ?? null;
 
@@ -329,6 +391,59 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     迁移目录
                   </button>
                 </div>
+              </div>
+
+              <div className="pt-4 border-t border-white/[0.06] space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[13px] font-medium text-zinc-100">
+                      个人换机备份与还原
+                    </div>
+                    <div className="text-[11px] text-zinc-500">
+                      打包你的全部立绘库（含番组采集与生图台二改）、音色库、自建资源包与配置到桌面，不含语音大模型，换电脑一键还原
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={backupBusy !== "idle"}
+                      onClick={() => void handleExportPersonalBackup()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-zinc-50 text-zinc-950 hover:bg-zinc-200 text-[12px] font-medium disabled:opacity-50 transition-colors"
+                    >
+                      {backupBusy === "export" ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      导出换机备份
+                    </button>
+                    <button
+                      type="button"
+                      disabled={backupBusy !== "idle"}
+                      onClick={() => void handleRestorePersonalBackup()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-[12px] text-zinc-200 disabled:opacity-50 transition-colors"
+                    >
+                      {backupBusy === "restore" ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      )}
+                      从备份还原
+                    </button>
+                  </div>
+                </div>
+                {backupNotice && (
+                  <div
+                    className={cn(
+                      "px-3 py-2 rounded-lg text-[11.5px] border break-all",
+                      backupNotice.type === "success"
+                        ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
+                        : "bg-rose-500/10 border-rose-500/25 text-rose-300"
+                    )}
+                  >
+                    {backupNotice.text}
+                  </div>
+                )}
               </div>
             </>
           )}

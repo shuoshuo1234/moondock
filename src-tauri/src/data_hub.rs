@@ -629,16 +629,53 @@ pub fn load_local_gallery(root_dir: String) -> LocalGalleryResponse {
                 .unwrap_or_else(|| stands.first().map(|s| s.stand_id.clone()).unwrap_or_default());
 
             let mut albums = Vec::new();
+            let mut seen_aids: std::collections::HashSet<String> = std::collections::HashSet::new();
             if let Some(arr) = meta.get("albums").and_then(|v| v.as_array()) {
                 for a in arr {
                     let Some(aid) = a.as_str() else { continue };
                     let alb_name = format!("{}.png", aid);
-                    if !cdir.join(&alb_name).is_file() {
+                    if !seen_aids.insert(aid.to_string()) || !cdir.join(&alb_name).is_file() {
                         continue;
                     }
                     let thumb_data_url = find_thumb_or_preview(&cdir, &alb_name, 2 * 1024 * 1024);
                     albums.push(LocalLibraryAlbum {
                         album_id: aid.to_string(),
+                        rel: format!("{}/{}/{}", fname, ckey, alb_name),
+                        thumb_data_url,
+                    });
+                }
+            }
+            // 自愈扫描：磁盘存在 album_*.png 但 meta.json 漏记时自动补全
+            if let Ok(rd) = fs::read_dir(&cdir) {
+                let mut disk_aids: Vec<String> = rd
+                    .flatten()
+                    .filter_map(|e| {
+                        let p = e.path();
+                        if !p.is_file() {
+                            return None;
+                        }
+                        let ext = p.extension()?.to_str()?.to_ascii_lowercase();
+                        if ext != "png" {
+                            return None;
+                        }
+                        let stem = p.file_stem()?.to_str()?.to_string();
+                        if stem.starts_with("album_") && !seen_aids.contains(&stem) {
+                            Some(stem)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                disk_aids.sort_by(|a, b| {
+                    let na = a.trim_start_matches("album_").parse::<u64>().unwrap_or(u64::MAX);
+                    let nb = b.trim_start_matches("album_").parse::<u64>().unwrap_or(u64::MAX);
+                    na.cmp(&nb).then_with(|| a.cmp(b))
+                });
+                for aid in disk_aids {
+                    let alb_name = format!("{}.png", aid);
+                    let thumb_data_url = find_thumb_or_preview(&cdir, &alb_name, 2 * 1024 * 1024);
+                    albums.push(LocalLibraryAlbum {
+                        album_id: aid,
                         rel: format!("{}/{}/{}", fname, ckey, alb_name),
                         thumb_data_url,
                     });

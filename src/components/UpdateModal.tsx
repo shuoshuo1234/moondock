@@ -68,7 +68,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 }) => {
   const busy = updateBusy !== "idle";
   const pending = updaterState?.state.pending_update ?? null;
-  const shellVersion = updaterState?.shell_version ?? updateCheck?.shell_current ?? "0.1.10";
+  const shellVersion = updaterState?.shell_version ?? updateCheck?.shell_current ?? "0.1.11";
   const shellLatest = updateCheck?.shell_latest ?? updateCheck?.manifest?.shell?.version ?? null;
 
   // 智能截取跨版本更新日志：相邻版本只展示当前最新；跨版本（2+ 个版本）则默认展开最新、折叠中间历史版本

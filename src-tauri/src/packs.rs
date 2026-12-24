@@ -573,11 +573,15 @@ fn walk_collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn resolve_stand_whitebg_in_char_dir(char_dir: &Path) -> Option<(String, PathBuf)> {
+fn resolve_stand_whitebg_in_char_dir(
+    char_dir: &Path,
+    exclude_bangumi: bool,
+) -> Option<(String, PathBuf)> {
     let meta_path = char_dir.join("meta.json");
     let meta = fs::read_to_string(&meta_path)
         .ok()
         .and_then(|txt| serde_json::from_str::<PortraitMetaJson>(&txt).ok());
+    let is_bgm_char = meta.as_ref().map(is_bangumi_portrait_meta).unwrap_or(false);
 
     let char_name = meta
         .as_ref()
@@ -605,6 +609,9 @@ fn resolve_stand_whitebg_in_char_dir(char_dir: &Path) -> Option<(String, PathBuf
     }
 
     for key in stand_keys {
+        if exclude_bangumi && key.to_ascii_lowercase().starts_with("bgm_") {
+            continue;
+        }
         for ext in ["png", "webp", "jpg", "jpeg"] {
             let p = char_dir.join(format!("{}.{}", key, ext));
             if p.is_file() {
@@ -613,7 +620,7 @@ fn resolve_stand_whitebg_in_char_dir(char_dir: &Path) -> Option<(String, PathBuf
         }
     }
 
-    // 回退：找目录中第一个非 cutout / 非 promo / 非 album_ 的白底立绘图片
+    // 回退：找目录中第一个非 cutout / 非 promo / 非 album_ 的白底立绘图片（若排除番薯官图，则同时跳过 bgm_）
     if let Ok(rd) = fs::read_dir(char_dir) {
         let mut cands: Vec<PathBuf> = rd
             .flatten()
@@ -625,6 +632,9 @@ fn resolve_stand_whitebg_in_char_dir(char_dir: &Path) -> Option<(String, PathBuf
                     .and_then(|s| s.to_str())
                     .unwrap_or("")
                     .to_ascii_lowercase();
+                if exclude_bangumi && (fname.starts_with("bgm_") || (is_bgm_char && fname == "promo.png")) {
+                    return false;
+                }
                 !is_non_whitebg_portrait_file(&fname, &fname)
             })
             .collect();
@@ -662,10 +672,8 @@ fn scan_whitebg_portraits_under(
             if let Some(parent) = f.parent() {
                 let p_buf = parent.to_path_buf();
                 if visited_char_dirs.insert(p_buf.clone()) {
-                    if exclude_bangumi && is_bangumi_portrait_dir(&p_buf) {
-                        continue;
-                    }
-                    if let Some((char_name, stand_path)) = resolve_stand_whitebg_in_char_dir(&p_buf)
+                    if let Some((char_name, stand_path)) =
+                        resolve_stand_whitebg_in_char_dir(&p_buf, exclude_bangumi)
                     {
                         if let Ok(rel) = stand_path.strip_prefix(base_root) {
                             let size = fs::metadata(&stand_path).map(|m| m.len()).unwrap_or(0);
@@ -1947,12 +1955,14 @@ pub async fn export_resource_pack(req: ExportPackRequest) -> Result<ExportPackRe
             if !src.is_file() {
                 continue;
             }
-            // 硬拦截番组计划（Bangumi）采集的立绘，禁止打包导出
+            // 按图片粒度拦截番组计划官图（bgm_* / album_* / 官图封面），但放行用户自己二改或上传的立绘（如 lib_*.png）
             if norm.starts_with("portrait_library/") || norm.starts_with("portraits/") {
+                let lower_fn = fname.to_ascii_lowercase();
+                if lower_fn.starts_with("bgm_") || lower_fn.starts_with("album_") {
+                    continue;
+                }
                 if let Some(parent_dir) = src.parent() {
-                    if is_bangumi_portrait_dir(parent_dir)
-                        || fname.to_ascii_lowercase().starts_with("bgm_")
-                    {
+                    if is_bangumi_portrait_dir(parent_dir) && lower_fn == "promo.png" {
                         continue;
                     }
                 }
@@ -2151,6 +2161,276 @@ pub async fn export_resource_pack(req: ExportPackRequest) -> Result<ExportPackRe
     })
     .await
     .map_err(|e| format!("导出任务执行失败: {}", e))?
+}
+
+#[derive(Serialize)]
+pub struct PersonalBackupResult {
+    pub output_path: String,
+    pub size_bytes: u64,
+    pub file_count: usize,
+}
+
+#[derive(Serialize)]
+pub struct PersonalRestoreResult {
+    pub restored_files: usize,
+    pub backup_path: String,
+}
+
+fn copy_backup_tree(src: &Path, dst: &Path, count: &mut usize) -> Result<(), String> {
+    if !src.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(dst).map_err(|e| format!("创建目录失败 {}: {}", dst.display(), e))?;
+    let rd = fs::read_dir(src).map_err(|e| format!("读取目录失败 {}: {}", src.display(), e))?;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let lower = name.to_ascii_lowercase();
+        if lower == "_thumbs" || lower == "__pycache__" || lower.ends_with(".tmp") || lower.ends_with(".bak") {
+            continue;
+        }
+        let target = dst.join(&name);
+        if p.is_dir() {
+            copy_backup_tree(&p, &target, count)?;
+        } else if p.is_file() {
+            if let Some(parent) = target.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            fs::copy(&p, &target).map_err(|e| format!("复制文件失败 {}: {}", p.display(), e))?;
+            *count += 1;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn export_personal_backup(root_dir: String) -> Result<PersonalBackupResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = PathBuf::from(root_dir.trim());
+        if !root.is_dir() {
+            return Err("数据根目录不存在".to_string());
+        }
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(1);
+        let staging_dir = std::env::temp_dir().join(format!("moondock-personal-backup-{}", ts));
+        if staging_dir.exists() {
+            let _ = fs::remove_dir_all(&staging_dir);
+        }
+        fs::create_dir_all(&staging_dir).map_err(|e| format!("创建临时备份目录失败: {}", e))?;
+
+        let mut file_count = 0usize;
+        let data_src = root.join("data");
+        if data_src.is_dir() {
+            for sub in ["portrait_library", "portraits", "voices", "packs", "pjy"] {
+                let s = data_src.join(sub);
+                if s.is_dir() {
+                    copy_backup_tree(&s, &staging_dir.join("data").join(sub), &mut file_count)?;
+                }
+            }
+            // 复制 data 根目录下的个人配置文件（如 json / txt）
+            if let Ok(rd) = fs::read_dir(&data_src) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    if p.is_file() {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        let lower = name.to_ascii_lowercase();
+                        if lower.ends_with(".json") || lower.ends_with(".txt") {
+                            let dst = staging_dir.join("data").join(&name);
+                            if let Some(parent) = dst.parent() {
+                                let _ = fs::create_dir_all(parent);
+                            }
+                            if fs::copy(&p, &dst).is_ok() {
+                                file_count += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 保留个人配置文件（不含 models 和 runtime 大文件）
+        for rel in [
+            "backend/server.json",
+            "comfy_overrides.json",
+            ".moondock_ext.json",
+        ] {
+            let src_f = root.join(rel);
+            if src_f.is_file() {
+                let dst_f = staging_dir.join(rel);
+                if let Some(parent) = dst_f.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                if fs::copy(&src_f, &dst_f).is_ok() {
+                    file_count += 1;
+                }
+            }
+        }
+
+        if file_count == 0 {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err("未找到可备份的个人数据（立绘、音色或配置）".to_string());
+        }
+
+        let manifest = serde_json::json!({
+            "format": "moondock-personal-backup",
+            "schema_version": 1,
+            "created_at_unix": ts,
+            "file_count": file_count,
+            "note": "MoonDock 个人换机全量备份（含立绘库、二改图、音色库、自建资源包与配置，不含语音大模型）"
+        });
+        let _ = fs::write(
+            staging_dir.join("backup_manifest.json"),
+            serde_json::to_string_pretty(&manifest).unwrap_or_default(),
+        );
+
+        let desktop = std::env::var("USERPROFILE")
+            .map(|p| PathBuf::from(p).join("Desktop"))
+            .unwrap_or_else(|_| root.clone());
+        let _ = fs::create_dir_all(&desktop);
+        let out_file = desktop.join(format!("MoonDock-Personal-Backup-{}.zip", ts));
+        if out_file.is_file() {
+            let _ = fs::remove_file(&out_file);
+        }
+
+        let src_ps = staging_dir.to_string_lossy().replace('\'', "''");
+        let dst_ps = out_file.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName System.IO.Compression.FileSystem; \
+             [System.IO.Compression.ZipFile]::CreateFromDirectory('{}', '{}', [System.IO.Compression.CompressionLevel]::Optimal, $false)",
+            src_ps, dst_ps
+        );
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-Command", &script]);
+        configure_hidden(&mut cmd);
+        let out = cmd
+            .output()
+            .map_err(|e| format!("打包换机备份失败: {}", e))?;
+        let _ = fs::remove_dir_all(&staging_dir);
+
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(format!("生成换机备份 ZIP 失败: {}", err));
+        }
+
+        let size_bytes = fs::metadata(&out_file).map(|m| m.len()).unwrap_or(0);
+        Ok(PersonalBackupResult {
+            output_path: out_file.to_string_lossy().to_string(),
+            size_bytes,
+            file_count,
+        })
+    })
+    .await
+    .map_err(|e| format!("备份任务执行失败: {}", e))?
+}
+
+#[tauri::command]
+pub async fn pick_personal_backup_file() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = '选择 MoonDock 个人换机备份包 (.zip)'
+$dlg.Filter = 'MoonDock 备份包 (*.zip)|*.zip|所有文件 (*.*)|*.*'
+$dlg.Multiselect = $false
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    Write-Output $dlg.FileName
+}
+"#;
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-STA", "-Command", script]);
+        configure_hidden(&mut cmd);
+        let out = cmd
+            .output()
+            .map_err(|e| format!("打开文件选择器失败: {}", e))?;
+        let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if picked.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(picked))
+        }
+    })
+    .await
+    .map_err(|e| format!("选择备份文件失败: {}", e))?
+}
+
+#[tauri::command]
+pub async fn restore_personal_backup(
+    root_dir: String,
+    backup_zip_path: String,
+) -> Result<PersonalRestoreResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = PathBuf::from(root_dir.trim());
+        let zip_path = PathBuf::from(backup_zip_path.trim());
+        if !zip_path.is_file() {
+            return Err("所选备份文件不存在".to_string());
+        }
+        fs::create_dir_all(&root).map_err(|e| format!("创建数据根目录失败: {}", e))?;
+
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(1);
+        let stage = std::env::temp_dir().join(format!("moondock-personal-restore-{}", ts));
+        if stage.exists() {
+            let _ = fs::remove_dir_all(&stage);
+        }
+        fs::create_dir_all(&stage).map_err(|e| format!("创建临时解压目录失败: {}", e))?;
+
+        let zip_ps = zip_path.to_string_lossy().replace('\'', "''");
+        let dst_ps = stage.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName System.IO.Compression.FileSystem; \
+             [System.IO.Compression.ZipFile]::ExtractToDirectory('{}', '{}')",
+            zip_ps, dst_ps
+        );
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-Command", &script]);
+        configure_hidden(&mut cmd);
+        let out = cmd
+            .output()
+            .map_err(|e| format!("解压备份包失败: {}", e))?;
+        if !out.status.success() {
+            let _ = fs::remove_dir_all(&stage);
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(format!("备份包解压失败: {}", err));
+        }
+
+        if !stage.join("backup_manifest.json").is_file() && !stage.join("data").is_dir() {
+            let _ = fs::remove_dir_all(&stage);
+            return Err("无效的 MoonDock 换机备份包（缺少 backup_manifest.json 或 data 目录）".to_string());
+        }
+
+        let mut restored_files = 0usize;
+        if stage.join("data").is_dir() {
+            copy_backup_tree(&stage.join("data"), &root.join("data"), &mut restored_files)?;
+        }
+        for rel in [
+            "backend/server.json",
+            "comfy_overrides.json",
+            ".moondock_ext.json",
+        ] {
+            let src_f = stage.join(rel);
+            if src_f.is_file() {
+                let dst_f = root.join(rel);
+                if let Some(parent) = dst_f.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                if fs::copy(&src_f, &dst_f).is_ok() {
+                    restored_files += 1;
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&stage);
+
+        Ok(PersonalRestoreResult {
+            restored_files,
+            backup_path: zip_path.to_string_lossy().to_string(),
+        })
+    })
+    .await
+    .map_err(|e| format!("还原任务执行失败: {}", e))?
 }
 
 #[cfg(test)]

@@ -2500,7 +2500,7 @@ export function App() {
               )}
               {activeTab === "support" && (
                 <SupportPage
-                  appVersion={updaterState?.shell_version || "0.1.10"}
+                  appVersion={updaterState?.shell_version || "0.1.11"}
                   backendRunning={serviceStatus.backend_running}
                   sidecarRunning={serviceStatus.sidecar_running}
                   comfyConnected={comfyConnected}
@@ -2561,7 +2561,7 @@ export function App() {
           ttsPort={SIDECAR_PORT}
           comfyConnected={comfyConnected}
           comfyLauncherConfigured={Boolean(comfyLauncherPath.trim())}
-          appVersion={updaterState?.shell_version || "0.1.10"}
+          appVersion={updaterState?.shell_version || "0.1.11"}
           updateBadge={updateBadge}
           updateStatusLabel={updateStatusLabel}
           checkingUpdates={updateBusy === "checking"}

@@ -13,6 +13,12 @@ import {
   RefreshCw,
   Loader2,
   Link2,
+  ExternalLink,
+  Square,
+  FolderSync,
+  ChevronDown,
+  ChevronUp,
+  Pin,
 } from "lucide-react";
 import { cn } from "../lib/utils";
 import { CHASSIS_CORPUS_GROUPS } from "../lib/comfyWorkflow";
@@ -48,6 +54,60 @@ interface GalleryPageProps {
   ) => void;
 }
 
+type BgmSubjectOption = {
+  folder_name: string;
+  label: string;
+};
+
+type BgmSearchSubject = {
+  id: number | string;
+  name: string;
+  name_cn?: string;
+  image_url?: string;
+};
+
+type BgmInspectCharItem = {
+  char_id?: number | string | null;
+  char_name: string;
+  role_name?: string;
+  image_url?: string;
+  album_urls?: string[];
+  already_in_folder?: string;
+  already_char_key?: string;
+  already_in_scattered?: boolean;
+  already_folder_count?: number;
+};
+
+type BgmInspectResponse = {
+  ok?: boolean;
+  mode: "subject" | "character" | "search";
+  subject_id?: string | number;
+  subject_name?: string;
+  folder_name?: string;
+  subject_options?: BgmSubjectOption[];
+  items?: BgmInspectCharItem[];
+  subjects?: BgmSearchSubject[];
+};
+
+type BgmJobStatus = {
+  running: boolean;
+  cancelled?: boolean;
+  folder_name?: string;
+  total: number;
+  done: number;
+  saved?: number;
+  current_char?: string;
+  error?: string;
+};
+
+type ScatteredHintItem = {
+  char_key: string;
+  char_name: string;
+  from_folder: string;
+  from_folder_count?: number;
+  image_url?: string;
+};
+
 const isBgmLink = (v: string) =>
   /(?:https?:\/\/|bangumi\.tv|bgm\.tv|chii\.in|\/subject\/|\/character\/)/i.test(
     v.trim()
@@ -56,6 +116,19 @@ const isBgmLink = (v: string) =>
 type GalleryDensityCols = 3 | 4 | 5;
 
 const GALLERY_COLS_STORAGE_KEY = "moondock.gallery.cols.v2";
+const GALLERY_PINNED_FOLDERS_KEY = "moondock.gallery.pinnedFolders.v1";
+
+function loadPinnedFolders(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(GALLERY_PINNED_FOLDERS_KEY) || "[]");
+    if (Array.isArray(raw)) {
+      return raw.filter((x): x is string => typeof x === "string" && x.length > 0);
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
 
 const GALLERY_DENSITY_OPTIONS: Array<{
   cols: GalleryDensityCols;
@@ -92,6 +165,35 @@ export const GalleryPage: React.FC<GalleryPageProps> = ({
   const [sourceFilter, setSourceFilter] = useState<"all" | "bangumi" | "personal">("all");
   const [activeFolder, setActiveFolder] = useState<string>("全部");
   const [cols, setCols] = useState<GalleryDensityCols>(() => loadSavedGalleryCols());
+  const [pinnedFolders, setPinnedFolders] = useState<string[]>(() => loadPinnedFolders());
+  const [folderDrawerOpen, setFolderDrawerOpen] = useState(false);
+  const [folderDrawerQuery, setFolderDrawerQuery] = useState("");
+  const folderStripRef = useRef<HTMLDivElement | null>(null);
+
+  const togglePinFolder = (folderName: string) => {
+    setPinnedFolders((prev) => {
+      const next = prev.includes(folderName)
+        ? prev.filter((x) => x !== folderName)
+        : [folderName, ...prev];
+      try {
+        localStorage.setItem(GALLERY_PINNED_FOLDERS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const sortedFolders = [...folders].sort((a, b) => {
+    const ia = pinnedFolders.indexOf(a.name);
+    const ib = pinnedFolders.indexOf(b.name);
+    if (ia !== -1 || ib !== -1) {
+      if (ia === -1) return 1;
+      if (ib === -1) return -1;
+      return ia - ib;
+    }
+    return 0;
+  });
 
   const handleColsChange = (nextCols: GalleryDensityCols) => {
     setCols(nextCols);
@@ -105,7 +207,19 @@ export const GalleryPage: React.FC<GalleryPageProps> = ({
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const [collectHint, setCollectHint] = useState("");
-  const [collecting, setCollecting] = useState(false);
+  const [inspecting, setInspecting] = useState(false);
+  const [bgmInspectData, setBgmInspectData] = useState<BgmInspectResponse | null>(null);
+  const [bgmSelectedIndices, setBgmSelectedIndices] = useState<number[]>([]);
+  const [bgmFolderSelect, setBgmFolderSelect] = useState<string>("");
+  const [bgmCustomFolder, setBgmCustomFolder] = useState<string>("");
+  const [bgmSubmitting, setBgmSubmitting] = useState(false);
+  const [bgmJob, setBgmJob] = useState<BgmJobStatus | null>(null);
+  const [bgmCancelling, setBgmCancelling] = useState(false);
+  const [scatteredItems, setScatteredItems] = useState<ScatteredHintItem[]>([]);
+  const [scatteredExpanded, setScatteredExpanded] = useState(false);
+  const [consolidating, setConsolidating] = useState(false);
+  const bgmWasRunningRef = useRef(false);
+  const bgmLastJobFolderRef = useRef("");
 
   const [selectedRef, setSelectedRef] = useState<{ folder: string; key: string } | null>(null);
   const [selectedMediaId, setSelectedMediaId] = useState<string | null>(null);
@@ -216,15 +330,105 @@ export const GalleryPage: React.FC<GalleryPageProps> = ({
     return true;
   });
 
-  const handleQueryAction = async () => {
-    const q = query.trim();
-    if (!q || !linkDetected) return;
-    if (!sidecarOnline) {
-      setCollectHint("检测到 Bangumi / 番薯链接，请先在「总览」启动侧车网关 (:7881) 后再采集。");
+  const fetchScatteredForFolder = async (folderName: string) => {
+    if (!sidecarOnline || !folderName || folderName === "全部") {
+      setScatteredItems([]);
+      setScatteredExpanded(false);
       return;
     }
-    setCollecting(true);
-    setCollectHint("正在解析作品/角色链接...");
+    try {
+      const base = sidecarUrl.replace(/\/+$/, "");
+      const res = await fetch(
+        `${base}/library/bangumi/scattered?folder=${encodeURIComponent(folderName)}`
+      );
+      if (!res.ok) {
+        setScatteredItems([]);
+        return;
+      }
+      const data = await res.json();
+      const list = Array.isArray(data?.items) ? (data.items as ScatteredHintItem[]) : [];
+      setScatteredItems(list);
+      if (list.length === 0) setScatteredExpanded(false);
+    } catch {
+      setScatteredItems([]);
+    }
+  };
+
+  useEffect(() => {
+    void fetchScatteredForFolder(activeFolder);
+  }, [activeFolder, sidecarOnline, sidecarUrl, items.length]);
+
+  // 持续同步侧车后台采集任务状态（切页/跨端发起自动恢复，无 90 秒上限）
+  useEffect(() => {
+    if (!sidecarOnline) return;
+    let alive = true;
+    let timer: number | null = null;
+
+    const pollOnce = async () => {
+      try {
+        const base = sidecarUrl.replace(/\/+$/, "");
+        const stRes = await fetch(`${base}/library/bangumi/status`).catch(() => null);
+        if (!alive || !stRes || !stRes.ok) return;
+        const rawSt = await stRes.json();
+        const st: BgmJobStatus | null = rawSt?.job || rawSt || null;
+        if (!st) return;
+
+        if (st.running) {
+          bgmWasRunningRef.current = true;
+          if (st.folder_name) bgmLastJobFolderRef.current = st.folder_name;
+          setBgmJob(st);
+          timer = window.setTimeout(() => void pollOnce(), 1200);
+        } else {
+          setBgmJob(null);
+          setBgmCancelling(false);
+          if (bgmWasRunningRef.current) {
+            bgmWasRunningRef.current = false;
+            const targetF = st.folder_name || bgmLastJobFolderRef.current;
+            setCollectHint(
+              st.cancelled
+                ? `已终止采集，已完成的角色已保留（${st.saved ?? st.done ?? 0} 位）`
+                : st.error
+                ? `采集结束（提示：${st.error}）`
+                : `采集完成，已刷新图坊`
+            );
+            await onRefresh();
+            if (targetF) {
+              setActiveFolder(targetF);
+              void fetchScatteredForFolder(targetF);
+            }
+          }
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    };
+
+    void pollOnce();
+    return () => {
+      alive = false;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [sidecarOnline, sidecarUrl, bgmJob?.running]);
+
+  const handleOpenBangumiSite = async () => {
+    try {
+      const { openUrl } = await import("@tauri-apps/plugin-opener");
+      await openUrl("https://bangumi.tv");
+    } catch {
+      window.open("https://bangumi.tv", "_blank", "noopener,noreferrer");
+    }
+  };
+
+  const handleQueryAction = async (overrideQuery?: string) => {
+    const q = (overrideQuery ?? query).trim();
+    if (!q) return;
+    if (!overrideQuery && !linkDetected) return;
+    if (!sidecarOnline) {
+      setCollectHint("检测到 Bangumi / 番薯链接，请先在「总览」启动侧车网关 (:7881) 后再解析。");
+      return;
+    }
+    setInspecting(true);
+    setCollectHint("");
     try {
       const base = sidecarUrl.replace(/\/+$/, "");
       const res = await fetch(`${base}/library/bangumi/inspect`, {
@@ -243,23 +447,71 @@ export const GalleryPage: React.FC<GalleryPageProps> = ({
         }
         throw new Error(detail);
       }
-      const info = await res.json();
-      const targetFolder = info?.folder_name || info?.suggested_folder || info?.subject_name || "Bangumi采集";
-      const chars = Array.isArray(info?.items)
-        ? info.items
-        : Array.isArray(info?.characters)
-        ? info.characters
-        : [];
-      if (chars.length === 0) {
-        setCollectHint("已解析链接，但未找到可采集的角色条目");
-        return;
+      const info: BgmInspectResponse = await res.json();
+      setBgmInspectData(info);
+      if (info.mode !== "search") {
+        const list = Array.isArray(info.items) ? info.items : [];
+        const defFolder = info.folder_name || "番薯采集";
+        setBgmFolderSelect(defFolder);
+        setBgmCustomFolder(defFolder);
+        // 已下载的角色不可勾选，仅默认勾选未下载角色
+        const initSelected: number[] = [];
+        list.forEach((it, idx) => {
+          if (!it.already_in_folder) initSelected.push(idx);
+        });
+        setBgmSelectedIndices(initSelected);
+        if (list.length === 0) {
+          setCollectHint("已解析链接，但未找到可采集的角色条目");
+        }
       }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setCollectHint(`解析失败：${msg}`);
+    } finally {
+      setInspecting(false);
+    }
+  };
+
+  const resolvedBgmTargetFolder =
+    (bgmFolderSelect === "__custom__" ? bgmCustomFolder : bgmFolderSelect).trim() ||
+    bgmInspectData?.folder_name ||
+    "番薯采集";
+
+  const handleStartBgmImport = async () => {
+    if (!bgmInspectData || bgmInspectData.mode === "search") return;
+    const list = Array.isArray(bgmInspectData.items) ? bgmInspectData.items : [];
+    const picked = bgmSelectedIndices
+      .map((i) => list[i])
+      .filter((it): it is BgmInspectCharItem => Boolean(it && !it.already_in_folder));
+    if (picked.length === 0) return;
+
+    const targetFolder = resolvedBgmTargetFolder;
+    const scatteredForTarget = list
+      .filter(
+        (it) =>
+          it.already_in_folder &&
+          it.already_in_folder !== targetFolder &&
+          it.already_in_scattered &&
+          it.already_char_key
+      )
+      .map((it) => ({
+        char_key: it.already_char_key!,
+        char_name: it.char_name,
+        from_folder: it.already_in_folder!,
+        image_url: it.image_url || "",
+      }));
+
+    setBgmSubmitting(true);
+    setCollectHint("");
+    try {
+      const base = sidecarUrl.replace(/\/+$/, "");
       const importRes = await fetch(`${base}/library/bangumi/import_start`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           folder_name: targetFolder,
-          items: chars,
+          items: picked,
+          scattered_candidates: scatteredForTarget,
           auto_matting: true,
           normalize_3_4: true,
         }),
@@ -275,32 +527,90 @@ export const GalleryPage: React.FC<GalleryPageProps> = ({
         }
         throw new Error(detail);
       }
-      setCollectHint(`已提交采集任务（${chars.length} 个角色 → ${targetFolder}），正在后台抓取...`);
-      onAppendLog("tts", "info", `[图坊] 开始采集 ${targetFolder}（${chars.length} 个角色）`);
-
-      // 轮询任务状态
-      for (let i = 0; i < 60; i++) {
-        await new Promise((r) => window.setTimeout(r, 1500));
-        const stRes = await fetch(`${base}/library/bangumi/status`).catch(() => null);
-        if (!stRes || !stRes.ok) continue;
-        const rawSt = await stRes.json();
-        const st = rawSt?.job || rawSt;
-        if (!st?.running) {
-          setCollectHint(
-            st?.error ? `采集结束（提示：${st.error}）` : `采集完成，已刷新图坊`
-          );
-          await onRefresh();
-          break;
-        }
-        setCollectHint(
-          `采集中 ${st.done ?? 0}/${st.total ?? chars.length}：${st.current_char || st.current || ""}`
-        );
-      }
+      const startData = await importRes.json();
+      const job: BgmJobStatus = startData?.job || {
+        running: true,
+        folder_name: targetFolder,
+        total: picked.length,
+        done: 0,
+        current_char: "",
+      };
+      bgmWasRunningRef.current = true;
+      bgmLastJobFolderRef.current = job.folder_name || targetFolder;
+      setBgmJob(job);
+      setBgmInspectData(null);
+      setActiveFolder(job.folder_name || targetFolder);
+      onAppendLog("tts", "info", `[图坊] 开始采集「${targetFolder}」（${picked.length} 个角色）`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setCollectHint(`采集失败：${msg}`);
+      setCollectHint(`启动采集失败：${msg}`);
     } finally {
-      setCollecting(false);
+      setBgmSubmitting(false);
+    }
+  };
+
+  const handleCancelBgmJob = async () => {
+    if (!sidecarOnline || bgmCancelling) return;
+    setBgmCancelling(true);
+    try {
+      const base = sidecarUrl.replace(/\/+$/, "");
+      await fetch(`${base}/library/bangumi/cancel`, { method: "POST" });
+      onAppendLog("tts", "info", "[图坊] 已请求终止 Bangumi 采集，已完成的角色会保留");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setCollectHint(`终止采集失败：${msg}`);
+      setBgmCancelling(false);
+    }
+  };
+
+  const handleConsolidateScattered = async (targetFolder: string, list: ScatteredHintItem[]) => {
+    if (!sidecarOnline || !targetFolder || list.length === 0 || consolidating) return;
+    setConsolidating(true);
+    try {
+      const base = sidecarUrl.replace(/\/+$/, "");
+      const res = await fetch(`${base}/library/bangumi/consolidate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          target_folder: targetFolder,
+          items: list.map((x) => ({ from_folder: x.from_folder, char_key: x.char_key })),
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const moved = Number(data?.moved ?? list.length);
+      const cleaned = Array.isArray(data?.cleaned_folders) ? data.cleaned_folders : [];
+      setScatteredItems([]);
+      setScatteredExpanded(false);
+      await onRefresh();
+      setActiveFolder(targetFolder);
+      setCollectHint(
+        cleaned.length > 0
+          ? `已将 ${moved} 位零散角色归拢到「${targetFolder}」，并清理空分类：${cleaned.join("、")}`
+          : `已将 ${moved} 位零散角色归拢到「${targetFolder}」`
+      );
+      onAppendLog("tts", "info", `[图坊] 已归拢 ${moved} 位零散角色至「${targetFolder}」`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setCollectHint(`整理失败：${msg}`);
+    } finally {
+      setConsolidating(false);
+    }
+  };
+
+  const handleDismissScattered = async (folderName: string) => {
+    setScatteredItems([]);
+    setScatteredExpanded(false);
+    if (!sidecarOnline || !folderName) return;
+    try {
+      const base = sidecarUrl.replace(/\/+$/, "");
+      await fetch(`${base}/library/bangumi/dismiss_scattered`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ folder_name: folderName }),
+      });
+    } catch {
+      // ignore
     }
   };
 
@@ -616,16 +926,28 @@ export const GalleryPage: React.FC<GalleryPageProps> = ({
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void onRefresh()}
-          disabled={loading}
-          title="重新扫描立绘库"
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#141417] hover:bg-white/[0.08] border border-white/[0.08] text-[12px] text-zinc-300 transition-colors"
-        >
-          <RefreshCw className={cn("w-3.5 h-3.5", loading && "animate-spin")} />
-          刷新
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleOpenBangumiSite()}
+            title="前往 Bangumi 番组计划找作品或角色链接"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#141417] hover:bg-white/[0.08] border border-white/[0.08] text-[12px] text-zinc-400 hover:text-zinc-200 transition-colors"
+          >
+            <ExternalLink className="w-3 h-3 opacity-75" />
+            番薯
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void onRefresh()}
+            disabled={loading}
+            title="重新扫描立绘库"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#141417] hover:bg-white/[0.08] border border-white/[0.08] text-[12px] text-zinc-300 transition-colors"
+          >
+            <RefreshCw className={cn("w-3.5 h-3.5", loading && "animate-spin")} />
+            刷新
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -662,16 +984,16 @@ export const GalleryPage: React.FC<GalleryPageProps> = ({
         {linkDetected && (
           <button
             type="button"
-            disabled={collecting}
+            disabled={inspecting}
             onClick={() => void handleQueryAction()}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-50 text-zinc-950 hover:bg-zinc-200 text-[12px] font-medium disabled:opacity-60 shrink-0"
           >
-            {collecting ? (
+            {inspecting ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
               <Link2 className="w-3.5 h-3.5" />
             )}
-            开始采集
+            解析链接
           </button>
         )}
 
@@ -763,6 +1085,310 @@ export const GalleryPage: React.FC<GalleryPageProps> = ({
         </div>
       </div>
 
+      {/* Bangumi 解析预览与角色勾选面板 */}
+      {bgmInspectData && (
+        <div className="rounded-xl bg-[#141417] border border-white/[0.09] p-3.5 space-y-3">
+          {bgmInspectData.mode === "search" ? (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] text-zinc-300 font-medium">
+                  选择要解析的作品（共 {(bgmInspectData.subjects || []).length} 条）
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setBgmInspectData(null)}
+                  className="text-zinc-500 hover:text-zinc-200"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 max-h-60 overflow-y-auto pr-1">
+                {(bgmInspectData.subjects || []).map((sub) => (
+                  <button
+                    key={String(sub.id)}
+                    type="button"
+                    onClick={() => void handleQueryAction(`https://bangumi.tv/subject/${sub.id}`)}
+                    className="flex items-center gap-2 p-2 rounded-lg bg-[#0D0D0F] hover:bg-white/[0.06] border border-white/[0.07] text-left transition-colors"
+                  >
+                    {sub.image_url ? (
+                      <img
+                        src={sub.image_url}
+                        referrerPolicy="no-referrer"
+                        loading="lazy"
+                        alt=""
+                        className="w-9 h-12 rounded object-cover shrink-0 bg-zinc-900"
+                      />
+                    ) : (
+                      <div className="w-9 h-12 rounded bg-zinc-900 shrink-0" />
+                    )}
+                    <span className="text-[12px] text-zinc-200 line-clamp-2">
+                      {sub.name_cn || sub.name}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
+            (() => {
+              const inspectItems = bgmInspectData.items || [];
+              const selectableIndices = inspectItems
+                .map((it, i) => (!it.already_in_folder ? i : -1))
+                .filter((i) => i >= 0);
+              const selectedSet = new Set(bgmSelectedIndices);
+
+              const optMap = new Map<string, string>();
+              (bgmInspectData.subject_options || []).forEach((o) => {
+                if (o.folder_name && !optMap.has(o.folder_name)) {
+                  optMap.set(o.folder_name, o.label || o.folder_name);
+                }
+              });
+              if (bgmInspectData.folder_name && !optMap.has(bgmInspectData.folder_name)) {
+                optMap.set(bgmInspectData.folder_name, bgmInspectData.folder_name);
+              }
+              folders.forEach((f) => {
+                if (f.name && !optMap.has(f.name)) {
+                  optMap.set(f.name, f.name);
+                }
+              });
+
+              const previewScattered: ScatteredHintItem[] = inspectItems
+                .filter(
+                  (it) =>
+                    it.already_in_folder &&
+                    it.already_in_folder !== resolvedBgmTargetFolder &&
+                    it.already_in_scattered &&
+                    it.already_char_key
+                )
+                .map((it) => ({
+                  char_key: it.already_char_key!,
+                  char_name: it.char_name,
+                  from_folder: it.already_in_folder!,
+                  from_folder_count: it.already_folder_count,
+                  image_url: it.image_url || "",
+                }));
+
+              return (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[12.5px] font-medium text-zinc-100">
+                        共识别 {inspectItems.length} 位角色
+                      </span>
+                      <span className="text-[11px] text-zinc-500">
+                        可选 {selectableIndices.length} · 已选 {bgmSelectedIndices.length}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={selectableIndices.length === 0}
+                        onClick={() => setBgmSelectedIndices(selectableIndices)}
+                        className="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.1] text-[11px] text-zinc-300 disabled:opacity-40"
+                      >
+                        全选
+                      </button>
+                      <button
+                        type="button"
+                        disabled={bgmSelectedIndices.length === 0}
+                        onClick={() => setBgmSelectedIndices([])}
+                        className="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.1] text-[11px] text-zinc-300 disabled:opacity-40"
+                      >
+                        取消全选
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] text-zinc-400">预分类</span>
+                      <select
+                        value={bgmFolderSelect}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setBgmFolderSelect(val);
+                          if (val === "__custom__") {
+                            setBgmCustomFolder("");
+                          } else {
+                            setBgmCustomFolder(val);
+                          }
+                        }}
+                        className="max-w-[200px] px-2 py-1 rounded-md bg-[#09090B] border border-white/[0.1] text-[12px] text-zinc-100 focus:outline-none focus:border-white/25"
+                      >
+                        {Array.from(optMap.entries()).map(([val, lbl]) => (
+                          <option key={val} value={val}>
+                            {lbl}
+                          </option>
+                        ))}
+                        <option value="__custom__">+ 自定义分类名...</option>
+                      </select>
+
+                      {bgmFolderSelect === "__custom__" && (
+                        <input
+                          type="text"
+                          value={bgmCustomFolder}
+                          onChange={(e) => setBgmCustomFolder(e.target.value)}
+                          placeholder="输入新分类名"
+                          autoFocus
+                          className="w-36 px-2 py-1 rounded-md bg-[#09090B] border border-white/[0.12] text-[12px] text-zinc-100 focus:outline-none focus:border-white/30"
+                        />
+                      )}
+
+                      {previewScattered.length > 0 && selectableIndices.length === 0 && (
+                        <button
+                          type="button"
+                          disabled={consolidating}
+                          onClick={() => {
+                            void handleConsolidateScattered(resolvedBgmTargetFolder, previewScattered);
+                            setBgmInspectData(null);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/35 text-amber-200 text-[12px] font-medium disabled:opacity-50"
+                        >
+                          <FolderSync className="w-3.5 h-3.5" />
+                          整理 {previewScattered.length} 位零散角色
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={bgmSubmitting || bgmSelectedIndices.length === 0}
+                        onClick={() => void handleStartBgmImport()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-zinc-50 text-zinc-950 hover:bg-zinc-200 text-[12px] font-medium disabled:opacity-45"
+                      >
+                        {bgmSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        开始采集 ({bgmSelectedIndices.length})
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setBgmInspectData(null)}
+                        className="p-1 text-zinc-500 hover:text-zinc-200"
+                        title="关闭预览"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {previewScattered.length > 0 && selectableIndices.length > 0 && (
+                    <div className="px-2.5 py-1.5 rounded-lg bg-amber-500/[0.08] border border-amber-500/20 text-[11.5px] text-amber-200/90 flex items-center justify-between gap-2">
+                      <span>
+                        另检测到 {previewScattered.length} 位角色散落在零散分类中，采集完成后可在「{resolvedBgmTargetFolder}」分组内一键整理。
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2 max-h-[260px] overflow-y-auto pr-1">
+                    {inspectItems.map((it, idx) => {
+                      const downloaded = Boolean(it.already_in_folder);
+                      const inSame = downloaded && it.already_in_folder === resolvedBgmTargetFolder;
+                      const checked = !downloaded && selectedSet.has(idx);
+                      return (
+                        <button
+                          key={`${it.char_id ?? it.char_name}-${idx}`}
+                          type="button"
+                          disabled={downloaded}
+                          onClick={() => {
+                            if (downloaded) return;
+                            setBgmSelectedIndices((prev) =>
+                              prev.includes(idx)
+                                ? prev.filter((x) => x !== idx)
+                                : [...prev, idx]
+                            );
+                          }}
+                          className={cn(
+                            "flex items-center gap-2 p-1.5 rounded-lg border text-left transition-colors",
+                            downloaded
+                              ? "bg-[#0B0B0D] border-white/[0.04] opacity-50 cursor-not-allowed"
+                              : checked
+                              ? "bg-white/[0.07] border-zinc-400/50 cursor-pointer"
+                              : "bg-[#0D0D0F] border-white/[0.06] hover:border-white/[0.15] cursor-pointer"
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              "w-4 h-4 rounded flex items-center justify-center shrink-0 border",
+                              downloaded
+                                ? "border-zinc-700 bg-zinc-800/70 text-zinc-500"
+                                : checked
+                                ? "border-zinc-100 bg-zinc-100 text-zinc-950"
+                                : "border-zinc-600 bg-transparent"
+                            )}
+                          >
+                            {(checked || downloaded) && <Check className="w-3 h-3" />}
+                          </span>
+
+                          {it.image_url ? (
+                            <img
+                              src={it.image_url}
+                              referrerPolicy="no-referrer"
+                              loading="lazy"
+                              alt=""
+                              className="w-8 h-10 rounded object-cover shrink-0 bg-zinc-900"
+                            />
+                          ) : (
+                            <div className="w-8 h-10 rounded bg-zinc-900 shrink-0" />
+                          )}
+
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[12px] text-zinc-100 truncate">
+                              {it.char_name}
+                            </div>
+                            {downloaded ? (
+                              <div className="text-[10px] text-zinc-400 truncate">
+                                {inSame ? "已在本分类" : `已在「${it.already_in_folder}」`}
+                              </div>
+                            ) : it.role_name ? (
+                              <div className="text-[10px] text-zinc-500 truncate">
+                                {it.role_name}
+                              </div>
+                            ) : null}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              );
+            })()
+          )}
+        </div>
+      )}
+
+      {/* 独立后台采集进度条与手动终止按钮 */}
+      {bgmJob?.running && (
+        <div className="rounded-xl bg-[#141417] border border-white/[0.09] px-3.5 py-2.5 flex items-center gap-3">
+          <Loader2 className="w-4 h-4 text-emerald-400 animate-spin shrink-0" />
+          <div className="flex-1 min-w-0 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[12px]">
+              <span className="text-zinc-200 truncate">
+                正在后台采集「{bgmJob.folder_name || "番薯采集"}」
+                {bgmJob.current_char ? ` · ${bgmJob.current_char}` : ""}
+              </span>
+              <span className="font-mono text-[11px] text-zinc-400 shrink-0">
+                {bgmJob.done}/{bgmJob.total}
+              </span>
+            </div>
+            <div className="w-full h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
+              <div
+                className="h-full bg-emerald-400/85 transition-all duration-300"
+                style={{
+                  width: `${
+                    bgmJob.total > 0
+                      ? Math.min(100, Math.round((bgmJob.done / bgmJob.total) * 100))
+                      : 0
+                  }%`,
+                }}
+              />
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={bgmCancelling}
+            onClick={() => void handleCancelBgmJob()}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-[12px] text-rose-300 disabled:opacity-50 shrink-0"
+          >
+            <Square className="w-3 h-3 fill-current" />
+            {bgmCancelling ? "正在终止" : "终止采集"}
+          </button>
+        </div>
+      )}
+
       {collectHint && (
         <div className="px-3 py-2 rounded-lg bg-[#141417] border border-white/[0.08] text-[12px] text-zinc-300 flex items-center justify-between gap-2">
           <span>{collectHint}</span>
@@ -807,36 +1433,253 @@ export const GalleryPage: React.FC<GalleryPageProps> = ({
         </div>
       )}
 
-      {/* 分类文件夹胶囊栏 */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-        <button
-          type="button"
-          onClick={() => setActiveFolder("全部")}
-          className={cn(
-            "px-3 py-1 rounded-full text-[12px] shrink-0 transition-colors border",
-            activeFolder === "全部"
-              ? "bg-zinc-100 text-zinc-950 border-zinc-100 font-medium"
-              : "bg-[#141417] text-zinc-400 border-white/[0.07] hover:text-zinc-200 hover:border-white/[0.15]"
-          )}
-        >
-          全部 <span className="font-mono opacity-65">{items.length}</span>
-        </button>
-        {folders.map((f) => (
-          <button
-            key={f.name}
-            type="button"
-            onClick={() => setActiveFolder(f.name)}
-            className={cn(
-              "px-3 py-1 rounded-full text-[12px] shrink-0 transition-colors border",
-              activeFolder === f.name
-                ? "bg-zinc-100 text-zinc-950 border-zinc-100 font-medium"
-                : "bg-[#141417] text-zinc-400 border-white/[0.07] hover:text-zinc-200 hover:border-white/[0.15]"
-            )}
+      {/* 分类文件夹胶囊栏 + 原地向下展开分类抽屉 */}
+      <div className="space-y-2">
+        <div className="flex items-center gap-2">
+          <div
+            ref={folderStripRef}
+            onWheel={(e) => {
+              const el = folderStripRef.current;
+              if (!el) return;
+              if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                el.scrollLeft += e.deltaY;
+                e.preventDefault();
+              }
+            }}
+            className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto pb-1"
           >
-            {f.name} <span className="font-mono opacity-65">{f.count}</span>
-          </button>
-        ))}
+            <button
+              type="button"
+              onClick={() => setActiveFolder("全部")}
+              className={cn(
+                "px-3 py-1 rounded-full text-[12px] shrink-0 transition-colors border",
+                activeFolder === "全部"
+                  ? "bg-zinc-100 text-zinc-950 border-zinc-100 font-medium"
+                  : "bg-[#141417] text-zinc-400 border-white/[0.07] hover:text-zinc-200 hover:border-white/[0.15]"
+              )}
+            >
+              全部 <span className="font-mono opacity-65">{items.length}</span>
+            </button>
+            {sortedFolders.map((f) => {
+              const isPinned = pinnedFolders.includes(f.name);
+              return (
+                <button
+                  key={f.name}
+                  type="button"
+                  onClick={() => setActiveFolder(f.name)}
+                  className={cn(
+                    "inline-flex items-center gap-1 px-3 py-1 rounded-full text-[12px] shrink-0 transition-colors border",
+                    activeFolder === f.name
+                      ? "bg-zinc-100 text-zinc-950 border-zinc-100 font-medium"
+                      : "bg-[#141417] text-zinc-400 border-white/[0.07] hover:text-zinc-200 hover:border-white/[0.15]"
+                  )}
+                >
+                  {isPinned && <Pin className="w-3 h-3 opacity-75 shrink-0" />}
+                  <span>{f.name}</span>
+                  <span className="font-mono opacity-65">{f.count}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {sortedFolders.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setFolderDrawerOpen((v) => !v)}
+              className={cn(
+                "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[12px] shrink-0 transition-colors mb-1",
+                folderDrawerOpen
+                  ? "bg-white/[0.1] border-white/[0.18] text-zinc-100"
+                  : "bg-[#141417] border-white/[0.08] text-zinc-400 hover:text-zinc-200 hover:border-white/[0.15]"
+              )}
+            >
+              <span>全部分类 ({sortedFolders.length})</span>
+              {folderDrawerOpen ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+          )}
+        </div>
+
+        {folderDrawerOpen && (
+          <div className="rounded-xl bg-[#141417] border border-white/[0.09] p-3 space-y-2.5">
+            <div className="flex items-center gap-2">
+              <div className="flex-1 flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#09090B] border border-white/[0.08] focus-within:border-white/25">
+                <Search className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                <input
+                  type="text"
+                  value={folderDrawerQuery}
+                  onChange={(e) => setFolderDrawerQuery(e.target.value)}
+                  placeholder="快速筛选分类名..."
+                  autoFocus
+                  className="flex-1 bg-transparent text-[12px] text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                />
+                {folderDrawerQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setFolderDrawerQuery("")}
+                    className="text-zinc-500 hover:text-zinc-200"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setFolderDrawerOpen(false)}
+                className="px-2 py-1 text-[12px] text-zinc-400 hover:text-zinc-200"
+              >
+                收起
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-1.5 max-h-56 overflow-y-auto pr-1">
+              {!folderDrawerQuery.trim() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveFolder("全部");
+                    setFolderDrawerOpen(false);
+                  }}
+                  className={cn(
+                    "flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[12px] text-left transition-colors",
+                    activeFolder === "全部"
+                      ? "bg-zinc-100 text-zinc-950 border-zinc-100 font-medium"
+                      : "bg-[#0D0D0F] text-zinc-300 border-white/[0.06] hover:border-white/[0.15]"
+                  )}
+                >
+                  <span className="truncate">全部</span>
+                  <span className="font-mono text-[11px] opacity-65 shrink-0">{items.length}</span>
+                </button>
+              )}
+
+              {sortedFolders
+                .filter((f) => {
+                  const q = folderDrawerQuery.trim().toLowerCase();
+                  return !q || f.name.toLowerCase().includes(q);
+                })
+                .map((f) => {
+                  const isPinned = pinnedFolders.includes(f.name);
+                  const isActive = activeFolder === f.name;
+                  return (
+                    <div
+                      key={f.name}
+                      className={cn(
+                        "flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-lg border text-[12px] transition-colors",
+                        isActive
+                          ? "bg-zinc-100 text-zinc-950 border-zinc-100 font-medium"
+                          : "bg-[#0D0D0F] text-zinc-300 border-white/[0.06] hover:border-white/[0.15]"
+                      )}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveFolder(f.name);
+                          setFolderDrawerOpen(false);
+                        }}
+                        className="flex-1 min-w-0 flex items-center justify-between gap-1.5 text-left"
+                      >
+                        <span className="truncate">{f.name}</span>
+                        <span className="font-mono text-[11px] opacity-65 shrink-0">
+                          {f.count}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          togglePinFolder(f.name);
+                        }}
+                        title={isPinned ? "取消置顶" : "置顶常用分类"}
+                        className={cn(
+                          "p-0.5 rounded transition-colors shrink-0",
+                          isPinned
+                            ? isActive
+                              ? "text-zinc-900"
+                              : "text-amber-300"
+                            : isActive
+                            ? "text-zinc-500 hover:text-zinc-900"
+                            : "text-zinc-600 hover:text-zinc-300"
+                        )}
+                      >
+                        <Pin className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+            </div>
+          </div>
+        )}
       </div>
+
+      {/* 当前分组内零散角色整理提醒 */}
+      {activeFolder !== "全部" && scatteredItems.length > 0 && (
+        <div className="rounded-xl bg-amber-500/[0.08] border border-amber-500/25 px-3.5 py-2.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[12px] text-amber-200">
+              <FolderSync className="w-4 h-4 shrink-0 text-amber-300" />
+              <span>
+                发现 <b>{scatteredItems.length}</b> 位本系列零散角色位于{" "}
+                {Array.from(new Set(scatteredItems.map((x) => x.from_folder)))
+                  .slice(0, 2)
+                  .map((n) => `「${n}」`)
+                  .join("、")}
+                {new Set(scatteredItems.map((x) => x.from_folder)).size > 2 ? "等" : ""}
+                ，是否整理归拢到当前分组？
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setScatteredExpanded((v) => !v)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-[11.5px] text-zinc-300"
+              >
+                {scatteredExpanded ? "收起明细" : "查看明细"}
+                {scatteredExpanded ? (
+                  <ChevronUp className="w-3 h-3" />
+                ) : (
+                  <ChevronDown className="w-3 h-3" />
+                )}
+              </button>
+              <button
+                type="button"
+                disabled={consolidating}
+                onClick={() => void handleConsolidateScattered(activeFolder, scatteredItems)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-zinc-50 text-zinc-950 hover:bg-zinc-200 text-[11.5px] font-medium disabled:opacity-50"
+              >
+                {consolidating && <Loader2 className="w-3 h-3 animate-spin" />}
+                一键整理
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDismissScattered(activeFolder)}
+                title="忽略此提醒"
+                className="p-1 text-zinc-400 hover:text-zinc-100"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {scatteredExpanded && (
+            <div className="flex flex-wrap gap-1.5 pt-1 border-t border-amber-500/15">
+              {scatteredItems.map((sc) => (
+                <span
+                  key={`${sc.from_folder}/${sc.char_key}`}
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#09090B]/70 border border-white/[0.07] text-[11px] text-zinc-300"
+                >
+                  <span className="text-zinc-100 font-medium">{sc.char_name}</span>
+                  <span className="text-zinc-500">
+                    {sc.from_folder} → {activeFolder}
+                  </span>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 角色立绘瀑布流 */}
       {filteredItems.length === 0 ? (
